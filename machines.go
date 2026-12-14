@@ -69,8 +69,8 @@ func defaultSSHKeyName() string {
 	if name == "" {
 		return "default"
 	}
-	if len(name) > 80 {
-		name = name[:80]
+	if len(name) > 64 {
+		name = name[:64]
 	}
 	return name
 }
