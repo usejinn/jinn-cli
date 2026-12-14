@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"flag"
 	"os"
 	"strconv"
 	"sync"
@@ -13,11 +14,26 @@ import (
 	jinn "usejinn.com/go"
 )
 
-// shell opens a terminal in a run or running machine: a login shell as root in
-// /workspace, through Jinn's SSH relay. It exits with the shell's status.
+// shell opens a terminal in a run or running machine: a login shell as jinn
+// (or --user), through Jinn's SSH relay. It exits with the shell's status.
 func shell(ctx context.Context, args []string) error {
-	if len(args) != 1 || args[0] == "" {
-		return usageError("usage: jinn shell run_…|MACHINE")
+	fs := flag.NewFlagSet("shell", flag.ContinueOnError)
+	user := fs.String("user", "", "Linux user inside the VM (default jinn)")
+	var target string
+	if len(args) > 0 && args[0] != "" && args[0][0] != '-' {
+		target = args[0]
+		args = args[1:]
+	}
+	if err := fs.Parse(args); err != nil {
+		return usageError(err.Error())
+	}
+	if target == "" && fs.NArg() == 1 {
+		target = fs.Arg(0)
+	} else if target != "" && fs.NArg() > 0 {
+		target = ""
+	}
+	if target == "" {
+		return usageError("usage: jinn shell [--user USER] run_…|MACHINE")
 	}
 	if asJSON {
 		return usageError("jinn shell is interactive; use jinn exec for JSON")
@@ -31,10 +47,11 @@ func shell(ctx context.Context, args []string) error {
 		return err
 	}
 	var ticket jinn.TerminalTicket
-	if jinnRun(args[0]) {
-		ticket, err = c.OpenTerminal(ctx, args[0])
+	req := jinn.TerminalRequest{User: *user}
+	if jinnRun(target) {
+		ticket, err = c.OpenTerminalWith(ctx, target, req)
 	} else {
-		ticket, err = c.OpenMachineTerminal(ctx, args[0])
+		ticket, err = c.OpenMachineTerminalWith(ctx, target, req)
 	}
 	if err != nil {
 		return err

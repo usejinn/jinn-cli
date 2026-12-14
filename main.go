@@ -8,7 +8,7 @@
 //	jinn run NAME|fnc_… [-p PROMPT] [--in DIR] [--out DIR] [--image IMG] [--env K=V]… [--version N] [--webhook URL] [--ref REF] [--idempotency-key KEY] [--detach]
 //	jinn exec run_… [--workdir D] [--timeout T] -- COMMAND…
 //	jinn cp PATH run_…:PATH | run_…:PATH PATH    copy a file into a run, or a file or folder out of one
-//	jinn shell run_…                             a terminal in a run (a login shell as root)
+//	jinn shell [--user USER] run_…|MACHINE       a terminal in a run or machine (default user jinn)
 //	jinn finish run_… [--failed REASON]          end a run
 //	jinn runs [--function NAME|fnc_…] [--state active|succeeded|failed]
 //	jinn show run_…                              print a run as JSON

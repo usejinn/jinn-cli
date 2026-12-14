@@ -48,7 +48,7 @@ A machine is a persistent Linux VM with a fixed SSH address (`<slug>@ssh.usejinn
 ```sh
 jinn ssh-key init                            # generates ~/.ssh/id_ed25519 if missing, uploads .pub, configures ~/.ssh/config
 jinn machine create dev --size m --idle 10   # creates a stopped machine
-jinn ssh dev                                 # wakes and connects as root (or: ssh <slug>@ssh.usejinn.com)
+jinn ssh dev                                 # wakes and connects as jinn (or: ssh <slug>@ssh.usejinn.com)
 jinn ssh dev --user devuser                  # connects as a custom Linux user (devuser+<slug>@ssh.usejinn.com)
 ```
 

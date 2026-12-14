@@ -609,7 +609,7 @@ func sshConnect(ctx context.Context, args []string) error {
 	}
 	targetRef := args[0]
 	fs := flag.NewFlagSet("ssh", flag.ContinueOnError)
-	user := fs.String("user", "", "Linux user inside the VM (default root)")
+	user := fs.String("user", "", "Linux user inside the VM (default jinn)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return usageError(err.Error())
 	}
@@ -630,7 +630,7 @@ func sshConnect(ctx context.Context, args []string) error {
 			dest = m.Slug + "@ssh.usejinn.com"
 		}
 	}
-	if *user != "" && *user != "root" {
+	if *user != "" && *user != "jinn" {
 		dest = *user + "+" + dest
 	}
 	sshArgs := append([]string{dest}, fs.Args()...)
