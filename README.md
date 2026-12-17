@@ -58,14 +58,16 @@ Works directly with standard OpenSSH, Antigravity Remote SSH, VS Code Remote-SSH
 
 | Command | Does |
 |---|---|
-| `jinn machines`, `jinn machine create\|show\|start\|stop\|heartbeat\|resize\|snapshot\|rm` | Manage persistent SSH machines, activity leases, env and setup |
-| `jinn ssh MACHINE\|RUN [--user USER] [-- SSH_ARGS…]` | Connect via SSH (waking a stopped machine automatically) |
+| `jinn machines`, `jinn machine create\|show\|start\|stop\|heartbeat\|update\|snapshot\|rm` | Manage persistent SSH machines, activity leases, env, secrets and setup |
+| `jinn ssh TARGET [--user USER] [-- SSH_ARGS…]` | Connect via SSH (waking a stopped machine automatically) |
 | `jinn ssh-keys`, `jinn ssh-key init\|add\|rm` | Manage account SSH keys and `~/.ssh/config` |
-| `jinn run FUNCTION [--prompt TEXT] [--in DIR] [--out DIR] [--image IMG]` | Start a run; follow an agent's run and download its output |
-| `jinn exec RUN -- COMMAND`, `jinn cp`, `jinn shell RUN\|MACHINE`, `jinn finish RUN [--failed REASON]` | Act on a run: run a command, copy files, open a terminal, end it |
-| `jinn runs`, `jinn show RUN`, `jinn logs RUN --follow` | Read runs and their logs |
-| `jinn publish FILE`, `jinn function rm FUNCTION` | Make a function, or publish its next version; delete a function |
-| `jinn images`, `jinn image rm IMG` | List the account's images and Jinn's bases; delete an image |
+| `jinn run FUNCTION [--prompt TEXT] [--in DIR] [--out DIR] [--image IMG] [--env K=V] [--secret K[=V]]` | Start a run; follow an agent's run and download its output |
+| `jinn exec TARGET -- COMMAND`, `jinn commands TARGET`, `jinn command show\|cancel TARGET CMD` | Run, list, inspect or cancel commands on a run or running machine |
+| `jinn files [ls\|cat\|get\|put] TARGET`, `jinn cp LOCAL TARGET:PATH \| TARGET:PATH LOCAL` | Browse, read, upload and download files directly over SFTP on a run or machine |
+| `jinn shell [--user USER] TARGET`, `jinn finish RUN [--failed REASON]` | Open a terminal in a run or machine; end a run |
+| `jinn runs [--before CURSOR]`, `jinn show TARGET`, `jinn logs TARGET --follow` | Read runs and their logs |
+| `jinn publish FILE`, `jinn function show\|rm FUNCTION` | Publish, inspect or delete a function |
+| `jinn images`, `jinn image show\|rm IMG\|BASE`, `jinn tools`, `jinn webhook-key` | Inspect/delete images, list standard tools, read webhook signing key |
 | `jinn providers`, `jinn models VENDOR`, `jinn provider NAME`, `jinn provider rm PROVIDER` | Manage model keys (read from stdin); delete a provider no function uses |
 | `jinn update` | Replace `jinn` with the latest release, once its signature and checksum check out |
 | `jinn login`, `jinn functions`, `jinn version` | Everything else |
@@ -87,7 +89,7 @@ The release workflow also signs each release with Jinn's release key (Ed25519), 
 The build is reproducible. Rebuild a tag and compare its SHA-256 with the release's `SHA256SUMS`:
 
 ```sh
-git checkout v0.9.0
+git checkout v0.10.0
 GOTOOLCHAIN=go1.25.12 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -buildid=" -o jinn-linux-amd64 .
 sha256sum jinn-linux-amd64
 ```

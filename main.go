@@ -3,19 +3,24 @@
 //
 //	jinn login                                   sign this machine in (a person approves it in the console)
 //	jinn functions                               list the account's functions
-//	jinn function rm NAME|fnc_…                  delete a function, its versions and their secrets
+//	jinn function show|rm NAME|fnc_…             inspect or delete a function
 //	jinn publish function.json                   make a function, or publish its next version
-//	jinn run NAME|fnc_… [-p PROMPT] [--in DIR] [--out DIR] [--image IMG] [--env K=V]… [--version N] [--webhook URL] [--ref REF] [--idempotency-key KEY] [--detach]
-//	jinn exec run_… [--workdir D] [--timeout T] -- COMMAND…
-//	jinn cp PATH run_…:PATH | run_…:PATH PATH    copy a file into a run, or a file or folder out of one
-//	jinn shell [--user USER] run_…|MACHINE       a terminal in a run or machine (default user jinn)
+//	jinn run NAME|fnc_… [-p PROMPT] [--in DIR] [--out DIR] [--image IMG] [--env K=V]… [--secret K[=V]]… [--version N] [--webhook URL] [--ref REF] [--idempotency-key KEY] [--detach]
+//	jinn exec TARGET [--workdir D] [--timeout T] -- COMMAND…
+//	jinn commands TARGET [--since N]             list commands on a run or running machine
+//	jinn command show|cancel TARGET cmd_…        inspect or cancel a command
+//	jinn files [ls|cat|get|put] TARGET …         list, read, download, or upload files directly over SFTP
+//	jinn cp [--user USER] [--overwrite] LOCAL TARGET:PATH | TARGET:PATH LOCAL
+//	jinn shell [--user USER] TARGET              a terminal in a run or machine (default user jinn)
 //	jinn finish run_… [--failed REASON]          end a run
-//	jinn runs [--function NAME|fnc_…] [--state active|succeeded|failed]
-//	jinn show run_…                              print a run as JSON
-//	jinn logs run_… [--follow]                   print a run's log
+//	jinn runs [--function NAME|fnc_…] [--state active|succeeded|failed] [--before CURSOR]
+//	jinn show TARGET                             print a run (or a machine's active run) as JSON
+//	jinn logs TARGET [--follow]                  print a run's log
 //	jinn output run_… --out DIR                  download a run's output folder
 //	jinn images                                  list the account's images and Jinn's bases
-//	jinn image rm img_…                          delete an image
+//	jinn image show|rm img_…|BASE                inspect or delete an image
+//	jinn tools                                   list standard agent tools
+//	jinn webhook-key                             print the account's webhook signing public key(s)
 //	jinn providers                               list the account's providers
 //	jinn models VENDOR                           list the models a vendor key can use (key on stdin)
 //	jinn provider NAME|prv_… --vendor V --model M [--effort E] [--compact N] [--max-output N]
@@ -46,31 +51,36 @@ import (
 const usage = `jinn: run functions, manage machines, and act on runs.
 
   jinn login
-  jinn machines                  jinn machine create [NAME] [--size s|m|l|xl] [--image IMG] [--idle 10] [--timeout M] [--env K=V]… [--setup CMD]… [--webhook URL] [--ref REF]
-  jinn machine show|stop|snapshot|rm NAME|SLUG|mch_…
-  jinn machine start NAME|SLUG|mch_… [--env K=V]… [--webhook URL] [--ref REF]
+  jinn machines                  jinn machine create [NAME] [--size s|m|l|xl] [--image IMG] [--idle 10] [--timeout M] [--env K=V]… [--secret K[=V]]… [--setup CMD]… [--webhook URL] [--ref REF]
+  jinn machine show|snapshot|rm NAME|SLUG|mch_…
+  jinn machine start NAME|SLUG|mch_… [--env K=V]… [--secret K[=V]]… [--webhook URL] [--ref REF] [--wait]
+  jinn machine stop NAME|SLUG|mch_… [--wait]
   jinn machine heartbeat NAME|SLUG|mch_… [--lease ID] [--ttl SECONDS] [--release]
-  jinn machine resize NAME|SLUG|mch_… [--size s|m|l|xl] [--idle N] [--name NAME] [--timeout M] [--webhook URL] [--ref REF]
-  jinn ssh NAME|SLUG|mch_…|run_… [--user USER] [-- SSH_ARGS…]
+  jinn machine update NAME|SLUG|mch_… [--size s|m|l|xl] [--idle N] [--name NAME] [--timeout M] [--webhook URL] [--ref REF] [--setup CMD]… [--env K=V]… [--secret K[=V]]… [--clear-setup] [--clear-env]
+  jinn ssh TARGET [--user USER] [-- SSH_ARGS…]
   jinn ssh-keys                  jinn ssh-key init|add|rm …
-  jinn functions                 jinn function rm NAME|fnc_…
+  jinn functions                 jinn function show|rm NAME|fnc_…
   jinn publish function.json
-  jinn run NAME|fnc_… [--prompt PROMPT] [--in DIR] [--out DIR] [--image IMG] [--env K=V]… [--version N] [--webhook URL] [--ref REF] [--idempotency-key KEY] [--detach]
-  jinn exec run_… [--workdir D] [--timeout T] -- COMMAND…
-  jinn cp PATH run_…:PATH        jinn cp run_…:PATH PATH
-  jinn shell run_…|MACHINE
+  jinn run NAME|fnc_… [--prompt PROMPT] [--in DIR] [--out DIR] [--image IMG] [--env K=V]… [--secret K[=V]]… [--version N] [--webhook URL] [--ref REF] [--idempotency-key KEY] [--detach]
+  jinn exec TARGET [--workdir D] [--timeout T] -- COMMAND…
+  jinn commands TARGET [--since N]   jinn command show|cancel TARGET cmd_…
+  jinn files [ls] TARGET [PATH] [--user USER]
+  jinn files cat|get|put TARGET …
+  jinn cp [--user USER] [--overwrite] LOCAL TARGET:PATH | TARGET:PATH LOCAL
+  jinn shell [--user USER] TARGET
   jinn finish run_… [--failed REASON]
-  jinn runs [--function NAME|fnc_…] [--state active|succeeded|failed]
-  jinn show run_…
-  jinn logs run_… [--follow]
+  jinn runs [--function NAME|fnc_…] [--state active|succeeded|failed] [--before CURSOR]
+  jinn show TARGET               jinn logs TARGET [--follow]
   jinn output run_… --out DIR
-  jinn images                    jinn image rm img_…
+  jinn images                    jinn image show|rm img_…|BASE
+  jinn tools                     jinn webhook-key
   jinn providers
   jinn models openai|anthropic|xai                 < vendor-key
   jinn provider NAME|prv_… --vendor V --model M [--effort E] [--compact N] [--max-output N]   < vendor-key
   jinn provider rm NAME|prv_…
   jinn version                   jinn update
 
+TARGET is a run id (run_…) or a machine (NAME, SLUG or mch_…).
 Vendor keys are read from stdin, never from a flag: echo "$OPENAI_API_KEY" | jinn models openai
 --json (any command): print JSON, one document or one line per event.
 Exit status: 0 done, 1 the run failed, 2 usage, 3 the API refused, 4 anything else.
@@ -170,6 +180,12 @@ func main() {
 		err = output(ctx, args)
 	case "exec":
 		err = execCommand(ctx, args)
+	case "commands":
+		err = commandsCmd(ctx, args)
+	case "command":
+		err = commandCmd(ctx, args)
+	case "files":
+		err = filesCmd(ctx, args)
 	case "cp":
 		err = cp(ctx, args)
 	case "finish":
@@ -180,6 +196,10 @@ func main() {
 		err = images(ctx)
 	case "image":
 		err = image(ctx, args)
+	case "tools":
+		err = toolsCmd(ctx)
+	case "webhook-key":
+		err = webhookKeyCmd(ctx)
 	case "providers":
 		err = providers(ctx)
 	case "models":
@@ -401,6 +421,42 @@ func (e *envFlags) Set(v string) error {
 	return nil
 }
 
+// secretFlags collects --secret NAME[=value] (reads $NAME when =value is omitted).
+type secretFlags []jinn.EnvVar
+
+func (s *secretFlags) String() string { return "" }
+func (s *secretFlags) Set(v string) error {
+	name, val, hasVal := strings.Cut(v, "=")
+	if name == "" {
+		return fmt.Errorf("--secret takes NAME or NAME=value, not %q", v)
+	}
+	if !hasVal {
+		var ok bool
+		val, ok = os.LookupEnv(name)
+		if !ok || val == "" {
+			return fmt.Errorf("--secret %s: environment variable %s is unset or empty", name, name)
+		}
+	}
+	*s = append(*s, jinn.EnvVar{Name: name, Secret: val})
+	return nil
+}
+
+// resolveRunID returns target as-is when it is a run_… id, or resolves a
+// machine (NAME, SLUG or mch_…) to its active run id.
+func resolveRunID(ctx context.Context, c *jinn.Client, target string) (string, error) {
+	if jinnRun(target) {
+		return target, nil
+	}
+	m, err := c.Machine(ctx, target)
+	if err != nil {
+		return "", err
+	}
+	if m.ActiveRun == "" {
+		return "", fmt.Errorf("machine %s is %s (no active run)", m.Slug, m.State)
+	}
+	return m.ActiveRun, nil
+}
+
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		return usageError("usage: jinn run NAME|fnc_… [--prompt PROMPT] [--in DIR] [--out DIR] [--image IMG] [--env K=V]…")
@@ -412,7 +468,9 @@ func run(ctx context.Context, args []string) error {
 	out := fs.String("out", "", "where to put the output folder")
 	img := fs.String("image", "", "the disk to boot instead of the function's: img_… or a base")
 	var env envFlags
+	var secrets secretFlags
 	fs.Var(&env, "env", "a variable for the run's commands, NAME=value (repeat it)")
+	fs.Var(&secrets, "secret", "a secret variable for the run's commands, NAME or NAME=value (reads $NAME if =value omitted; repeat it)")
 	version := fs.Int("version", 0, "the version (default: the latest)")
 	webhook := fs.String("webhook", "", "where to send the run's events")
 	ref := fs.String("ref", "", "your id for this run")
@@ -429,7 +487,8 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	req := jinn.RunRequest{Prompt: *prompt, Version: *version, Image: *img, Environment: env, Webhook: *webhook, ExternalReference: *ref, IdempotencyKey: *once}
+	allEnv := append(append([]jinn.EnvVar(nil), env...), secrets...)
+	req := jinn.RunRequest{Prompt: *prompt, Version: *version, Image: *img, Environment: allEnv, Webhook: *webhook, ExternalReference: *ref, IdempotencyKey: *once}
 	if *in != "" {
 		if req.Input, err = c.UploadFolder(ctx, *in); err != nil {
 			return err
@@ -515,11 +574,11 @@ func shellWords(words []string) string {
 	return strings.Join(out, " ")
 }
 
-// execCommand runs a command in a run, prints its output as it comes, and
-// exits with its status.
+// execCommand runs a command in a run or running machine, prints its output as
+// it comes, and exits with its status.
 func execCommand(ctx context.Context, args []string) error {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return usageError("usage: jinn exec run_… [--workdir D] [--timeout T] -- COMMAND…")
+		return usageError("usage: jinn exec TARGET [--workdir D] [--timeout T] -- COMMAND…")
 	}
 	fs := flag.NewFlagSet("exec", flag.ContinueOnError)
 	workdir := fs.String("workdir", "", "where it runs (default: /workspace)")
@@ -529,19 +588,23 @@ func execCommand(ctx context.Context, args []string) error {
 	}
 	words := fs.Args()
 	if len(words) == 0 {
-		return usageError("usage: jinn exec run_… [--workdir D] [--timeout T] -- COMMAND…")
+		return usageError("usage: jinn exec TARGET [--workdir D] [--timeout T] -- COMMAND…")
 	}
 	c, err := client()
 	if err != nil {
 		return err
 	}
-	cmd, err := c.SendCommand(ctx, args[0], jinn.KindBash, jinn.BashArgs{Command: shellWords(words), Workdir: *workdir, TimeoutMS: timeout.Milliseconds()})
+	runID, err := resolveRunID(ctx, c, args[0])
+	if err != nil {
+		return err
+	}
+	cmd, err := c.SendCommand(ctx, runID, jinn.KindBash, jinn.BashArgs{Command: shellWords(words), Workdir: *workdir, TimeoutMS: timeout.Milliseconds()})
 	if err != nil {
 		return err
 	}
 	var after int64
 	for {
-		page, err := c.CommandOutput(ctx, args[0], cmd.ID, after, 25*time.Second)
+		page, err := c.CommandOutput(ctx, runID, cmd.ID, after, 25*time.Second)
 		if err != nil {
 			return err
 		}
@@ -557,7 +620,7 @@ func execCommand(ctx context.Context, args []string) error {
 			break
 		}
 	}
-	if cmd, err = c.Command(ctx, args[0], cmd.ID, 0); err != nil {
+	if cmd, err = c.Command(ctx, runID, cmd.ID, 0); err != nil {
 		return err
 	}
 	if asJSON {
@@ -585,46 +648,71 @@ func execCommand(ctx context.Context, args []string) error {
 	return nil
 }
 
-// remote splits run_…:PATH.
-func remote(arg string) (run, path string, ok bool) {
-	run, path, ok = strings.Cut(arg, ":")
-	return run, path, ok && strings.HasPrefix(run, "run_") && path != ""
-}
-
-// cp copies a file into a run, or a file or folder out of one.
-func cp(ctx context.Context, args []string) error {
-	if len(args) != 2 {
-		return usageError("usage: jinn cp PATH run_…:PATH, or jinn cp run_…:PATH PATH")
+func commandsCmd(ctx context.Context, args []string) error {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return usageError("usage: jinn commands TARGET [--since N]")
+	}
+	fs := flag.NewFlagSet("commands", flag.ContinueOnError)
+	since := fs.Int64("since", 0, "list commands changed after sequence N")
+	if err := fs.Parse(args[1:]); err != nil {
+		return usageError(err.Error())
+	}
+	if fs.NArg() > 0 {
+		return usageError("usage: jinn commands TARGET [--since N]")
 	}
 	c, err := client()
 	if err != nil {
 		return err
 	}
-	if run, path, ok := remote(args[1]); ok {
-		if info, err := os.Stat(args[0]); err != nil {
-			return err
-		} else if info.IsDir() {
-			return errors.New(args[0] + " is a folder: jinn cp sends one file; send a .tar.gz and unpack it with jinn exec")
-		}
-		if err := c.Put(ctx, run, args[0], path); err != nil {
-			return err
-		}
-		if asJSON {
-			emit(map[string]any{"type": "put", "run": run, "path": path})
-		}
-		return nil
+	runID, err := resolveRunID(ctx, c, args[0])
+	if err != nil {
+		return err
 	}
-	run, path, ok := remote(args[0])
-	if !ok {
-		return usageError("one side of jinn cp is run_…:PATH")
-	}
-	folder, err := c.Get(ctx, run, path, args[1])
+	page, err := c.Commands(ctx, runID, *since, 0)
 	if err != nil {
 		return err
 	}
 	if asJSON {
-		emit(map[string]any{"type": "get", "run": run, "path": path, "folder": folder, "to": args[1]})
+		emit(page)
+		return nil
 	}
+	for _, cmd := range page.Commands {
+		fmt.Printf("%-28s %-8s %-10s %-7s seq=%-4d %s\n", paint(cyan, cmd.ID), cmd.Kind, cmd.State, cmd.Source, cmd.Sequence, cmd.CreatedAt.Local().Format("2006-01-02 15:04:05"))
+	}
+	return nil
+}
+
+func commandCmd(ctx context.Context, args []string) error {
+	if len(args) != 3 || (args[0] != "show" && args[0] != "cancel") {
+		return usageError("usage: jinn command show|cancel TARGET cmd_…")
+	}
+	c, err := client()
+	if err != nil {
+		return err
+	}
+	runID, err := resolveRunID(ctx, c, args[1])
+	if err != nil {
+		return err
+	}
+	var cmd jinn.Command
+	if args[0] == "show" {
+		cmd, err = c.Command(ctx, runID, args[2], 0)
+	} else {
+		cmd, err = c.CancelCommand(ctx, runID, args[2])
+	}
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		emit(cmd)
+		return nil
+	}
+	if args[0] == "cancel" {
+		fmt.Printf("%s %s\n", paint(cyan, cmd.ID), cmd.State)
+		return nil
+	}
+	b, _ := json.MarshalIndent(cmd, "", "  ")
+	fmt.Println(string(b))
 	return nil
 }
 
@@ -694,10 +782,10 @@ func images(ctx context.Context) error {
 	return err
 }
 
-// function deletes a function, by name or id. Its runs and their images stay.
+// function inspects or deletes a function, by name or id.
 func function(ctx context.Context, args []string) error {
-	if len(args) != 2 || args[0] != "rm" {
-		return usageError("usage: jinn function rm NAME|fnc_…")
+	if len(args) != 2 || (args[0] != "show" && args[0] != "rm") {
+		return usageError("usage: jinn function show|rm NAME|fnc_…")
 	}
 	c, err := client()
 	if err != nil {
@@ -706,6 +794,20 @@ func function(ctx context.Context, args []string) error {
 	id, err := functionID(ctx, c, args[1])
 	if err != nil {
 		return err
+	}
+	if args[0] == "show" {
+		fn, versions, err := c.Function(ctx, id)
+		if err != nil {
+			return err
+		}
+		out := map[string]any{"function": fn, "versions": versions}
+		if asJSON {
+			emit(out)
+			return nil
+		}
+		b, _ := json.MarshalIndent(out, "", "  ")
+		fmt.Println(string(b))
+		return nil
 	}
 	if err := c.DeleteFunction(ctx, id); err != nil {
 		return err
@@ -739,18 +841,69 @@ func providerRm(ctx context.Context, args []string) error {
 }
 
 func image(ctx context.Context, args []string) error {
-	if len(args) != 2 || args[0] != "rm" {
-		return usageError("usage: jinn image rm img_…")
+	if len(args) != 2 || (args[0] != "show" && args[0] != "rm") {
+		return usageError("usage: jinn image show|rm img_…|BASE")
 	}
 	c, err := client()
 	if err != nil {
 		return err
+	}
+	if args[0] == "show" {
+		img, err := c.Image(ctx, args[1])
+		if err != nil {
+			return err
+		}
+		if asJSON {
+			emit(img)
+			return nil
+		}
+		b, _ := json.MarshalIndent(img, "", "  ")
+		fmt.Println(string(b))
+		return nil
 	}
 	if err := c.DeleteImage(ctx, args[1]); err != nil {
 		return err
 	}
 	if asJSON {
 		emit(map[string]string{"deleted": args[1]})
+	}
+	return nil
+}
+
+func toolsCmd(ctx context.Context) error {
+	c, err := client()
+	if err != nil {
+		return err
+	}
+	list, err := c.Tools(ctx)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		emit(list)
+		return nil
+	}
+	for _, t := range list {
+		fmt.Printf("%-14s %s\n", paint(cyan, t.Name), t.Description)
+	}
+	return nil
+}
+
+func webhookKeyCmd(ctx context.Context) error {
+	c, err := client()
+	if err != nil {
+		return err
+	}
+	keys, err := c.WebhookPublicKeys(ctx)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		emit(map[string]any{"keys": keys})
+		return nil
+	}
+	for _, k := range keys {
+		fmt.Println(k)
 	}
 	return nil
 }
@@ -873,6 +1026,7 @@ func runs(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("runs", flag.ContinueOnError)
 	function := fs.String("function", "", "one function's runs")
 	state := fs.String("state", "", "active, succeeded or failed")
+	before := fs.String("before", "", "pagination cursor from previous page")
 	if err := fs.Parse(args); err != nil {
 		return usageError(err.Error())
 	}
@@ -880,7 +1034,7 @@ func runs(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	q := jinn.RunsQuery{State: *state}
+	q := jinn.RunsQuery{State: *state, Before: *before}
 	if *function != "" {
 		if q.Function, err = functionID(ctx, c, *function); err != nil {
 			return err
@@ -902,30 +1056,48 @@ func runs(ctx context.Context, args []string) error {
 	for _, f := range fns {
 		names[f.ID] = f.Name
 	}
+	labelOf := func(r jinn.Run) (string, string) {
+		if r.Function != "" {
+			name := names[r.Function]
+			if name == "" {
+				name = r.Function
+			}
+			return name, fmt.Sprintf("v%-3d", r.Version)
+		}
+		if r.Machine != "" {
+			return r.Machine, "mch "
+		}
+		return "-", "    "
+	}
 	for _, r := range list {
-		width = max(width, len(names[r.Function]))
+		lbl, _ := labelOf(r)
+		width = max(width, len(lbl))
 	}
 	stateColour := map[string]string{jinn.Succeeded: green, jinn.Failed: red, jinn.Running: cyan, jinn.Queued: dim}
 	for _, r := range list {
-		name := names[r.Function]
-		if name == "" {
-			name = r.Function
-		}
-		fmt.Printf("%s  %-*s v%-3d %s %s  %-7s %s\n", paint(cyan, r.ID), width, name, r.Version,
+		lbl, ver := labelOf(r)
+		fmt.Printf("%s  %-*s %s %s %s  %-7s %s\n", paint(cyan, r.ID), width, lbl, ver,
 			paint(stateColour[r.State], fmt.Sprintf("%-9s", r.State)), r.CreatedAt.Local().Format("2006-01-02 15:04"), took(r), r.Failure)
+	}
+	if next != "" {
+		fmt.Fprintf(os.Stderr, "%s\n", paint(dim, "next page: jinn runs --before "+next))
 	}
 	return nil
 }
 
 func show(ctx context.Context, args []string) error {
 	if len(args) != 1 {
-		return usageError("usage: jinn show run_…")
+		return usageError("usage: jinn show TARGET")
 	}
 	c, err := client()
 	if err != nil {
 		return err
 	}
-	r, err := c.Run(ctx, args[0])
+	runID, err := resolveRunID(ctx, c, args[0])
+	if err != nil {
+		return err
+	}
+	r, err := c.Run(ctx, runID)
 	if err != nil {
 		return err
 	}
@@ -940,7 +1112,7 @@ func show(ctx context.Context, args []string) error {
 
 func logs(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return usageError("usage: jinn logs run_… [--follow]")
+		return usageError("usage: jinn logs TARGET [--follow]")
 	}
 	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
 	followFlag := fs.Bool("follow", false, "keep printing until the run ends")
@@ -951,7 +1123,11 @@ func logs(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	r, err := c.Run(ctx, args[0])
+	runID, err := resolveRunID(ctx, c, args[0])
+	if err != nil {
+		return err
+	}
+	r, err := c.Run(ctx, runID)
 	if err != nil {
 		return err
 	}

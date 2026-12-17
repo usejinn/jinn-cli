@@ -302,7 +302,7 @@ func (s *stringFlags) Set(v string) error {
 
 func machine(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return usageError("usage: jinn machine create|show|start|stop|heartbeat|resize|snapshot|rm …")
+		return usageError("usage: jinn machine create|show|start|stop|heartbeat|update|snapshot|rm …")
 	}
 	switch args[0] {
 	case "create":
@@ -315,14 +315,14 @@ func machine(ctx context.Context, args []string) error {
 		return machineStop(ctx, args[1:])
 	case "heartbeat":
 		return machineHeartbeat(ctx, args[1:])
-	case "resize":
-		return machineResize(ctx, args[1:])
+	case "update", "resize":
+		return machineUpdate(ctx, args[1:])
 	case "snapshot":
 		return machineSnapshot(ctx, args[1:])
 	case "rm":
 		return machineRm(ctx, args[1:])
 	default:
-		return usageError("usage: jinn machine create|show|start|stop|heartbeat|resize|snapshot|rm …")
+		return usageError("usage: jinn machine create|show|start|stop|heartbeat|update|snapshot|rm …")
 	}
 }
 
@@ -340,8 +340,10 @@ func machineCreate(ctx context.Context, args []string) error {
 	webhook := fs.String("webhook", "", "https URL for run lifecycle events")
 	ref := fs.String("ref", "", "external reference")
 	var env envFlags
+	var secrets secretFlags
 	var setup stringFlags
 	fs.Var(&env, "env", "environment variable NAME=value (repeatable)")
+	fs.Var(&secrets, "secret", "secret environment variable NAME or NAME=value (reads $NAME if =value omitted; repeatable)")
 	fs.Var(&setup, "setup", "setup command run as root on every wake (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		return usageError(err.Error())
@@ -349,12 +351,13 @@ func machineCreate(ctx context.Context, args []string) error {
 	if fs.NArg() > 0 && name == "" {
 		name = fs.Arg(0)
 	} else if fs.NArg() > 0 {
-		return usageError("usage: jinn machine create [NAME] [--size s|m|l|xl] [--image IMG] [--idle 10] [--timeout M] [--env K=V]… [--setup CMD]… [--webhook URL] [--ref REF]")
+		return usageError("usage: jinn machine create [NAME] [--size s|m|l|xl] [--image IMG] [--idle 10] [--timeout M] [--env K=V]… [--secret K[=V]]… [--setup CMD]… [--webhook URL] [--ref REF]")
 	}
 	c, err := client()
 	if err != nil {
 		return err
 	}
+	allEnv := append(append([]jinn.EnvVar(nil), env...), secrets...)
 	m, err := c.CreateMachine(ctx, jinn.MachineRequest{
 		Name:              name,
 		Size:              *size,
@@ -362,7 +365,7 @@ func machineCreate(ctx context.Context, args []string) error {
 		IdleMinutes:       *idle,
 		TimeoutMinutes:    *timeout,
 		Setup:             setup,
-		Environment:       env,
+		Environment:       allEnv,
 		Webhook:           *webhook,
 		ExternalReference: *ref,
 	})
@@ -427,30 +430,40 @@ func machineShow(ctx context.Context, args []string) error {
 
 func machineStart(ctx context.Context, args []string) error {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return usageError("usage: jinn machine start NAME|SLUG|mch_… [--env K=V]… [--webhook URL] [--ref REF]")
+		return usageError("usage: jinn machine start NAME|SLUG|mch_… [--env K=V]… [--secret K[=V]]… [--webhook URL] [--ref REF] [--wait]")
 	}
 	fs := flag.NewFlagSet("machine start", flag.ContinueOnError)
 	webhook := fs.String("webhook", "", "https URL for this wake's run events")
 	ref := fs.String("ref", "", "external reference for this wake")
+	waitFlag := fs.Bool("wait", false, "wait until the machine is running")
 	var env envFlags
+	var secrets secretFlags
 	fs.Var(&env, "env", "ephemeral environment variable NAME=value for this wake (repeatable)")
+	fs.Var(&secrets, "secret", "ephemeral secret environment variable NAME or NAME=value for this wake (repeatable)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return usageError(err.Error())
 	}
 	if fs.NArg() > 0 {
-		return usageError("usage: jinn machine start NAME|SLUG|mch_… [--env K=V]… [--webhook URL] [--ref REF]")
+		return usageError("usage: jinn machine start NAME|SLUG|mch_… [--env K=V]… [--secret K[=V]]… [--webhook URL] [--ref REF] [--wait]")
 	}
 	c, err := client()
 	if err != nil {
 		return err
 	}
+	allEnv := append(append([]jinn.EnvVar(nil), env...), secrets...)
 	m, err := c.StartMachineWith(ctx, args[0], jinn.MachineStartRequest{
-		Environment:       env,
+		Environment:       allEnv,
 		Webhook:           *webhook,
 		ExternalReference: *ref,
 	})
 	if err != nil {
 		return err
+	}
+	if *waitFlag {
+		m, err = c.WaitMachine(ctx, m.ID, "running", "stopped")
+		if err != nil {
+			return err
+		}
 	}
 	if asJSON {
 		emit(m)
@@ -495,8 +508,16 @@ func machineHeartbeat(ctx context.Context, args []string) error {
 }
 
 func machineStop(ctx context.Context, args []string) error {
-	if len(args) != 1 {
-		return usageError("usage: jinn machine stop NAME|SLUG|mch_…")
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return usageError("usage: jinn machine stop NAME|SLUG|mch_… [--wait]")
+	}
+	fs := flag.NewFlagSet("machine stop", flag.ContinueOnError)
+	waitFlag := fs.Bool("wait", false, "wait until the machine has saved its disk and stopped")
+	if err := fs.Parse(args[1:]); err != nil {
+		return usageError(err.Error())
+	}
+	if fs.NArg() > 0 {
+		return usageError("usage: jinn machine stop NAME|SLUG|mch_… [--wait]")
 	}
 	c, err := client()
 	if err != nil {
@@ -506,6 +527,12 @@ func machineStop(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if *waitFlag {
+		m, err = c.WaitMachine(ctx, m.ID, "stopped")
+		if err != nil {
+			return err
+		}
+	}
 	if asJSON {
 		emit(m)
 		return nil
@@ -514,41 +541,69 @@ func machineStop(ctx context.Context, args []string) error {
 	return nil
 }
 
-func machineResize(ctx context.Context, args []string) error {
+func machineUpdate(ctx context.Context, args []string) error {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return usageError("usage: jinn machine resize NAME|SLUG|mch_… [--size s|m|l|xl] [--idle N] [--name NAME] [--timeout M] [--webhook URL] [--ref REF]")
+		return usageError("usage: jinn machine update NAME|SLUG|mch_… [--size s|m|l|xl] [--idle N] [--name NAME] [--timeout M] [--webhook URL] [--ref REF] [--setup CMD]… [--env K=V]… [--secret K[=V]]… [--clear-setup] [--clear-env]")
 	}
-	fs := flag.NewFlagSet("machine resize", flag.ContinueOnError)
-	size := fs.String("size", "", "new size: s, m, l or xl")
+	fs := flag.NewFlagSet("machine update", flag.ContinueOnError)
+	size := fs.String("size", "", "new size: s, m, l or xl (stopped machines only)")
 	idle := fs.Int("idle", 0, "new idle stop timeout in minutes")
-	rename := fs.String("name", "", "new name")
-	timeout := fs.Int("timeout", -1, "new wake timeout in minutes (0 clears)")
-	webhook := fs.String("webhook", "", "new webhook https URL")
-	ref := fs.String("ref", "", "new external reference")
+	rename := fs.String("name", "", "new name (empty string clears)")
+	timeout := fs.Int("timeout", 0, "new wake timeout in minutes (0 clears)")
+	webhook := fs.String("webhook", "", "new webhook https URL (empty string clears)")
+	ref := fs.String("ref", "", "new external reference (empty string clears)")
+	clearSetup := fs.Bool("clear-setup", false, "clear all setup commands")
+	clearEnv := fs.Bool("clear-env", false, "clear all environment variables")
+	var setup stringFlags
+	var env envFlags
+	var secrets secretFlags
+	fs.Var(&setup, "setup", "replace setup commands (repeatable)")
+	fs.Var(&env, "env", "replace environment variables with NAME=value (repeatable)")
+	fs.Var(&secrets, "secret", "add secret environment variable NAME or NAME=value when replacing environment (repeatable)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return usageError(err.Error())
 	}
+	if fs.NArg() > 0 {
+		return usageError("usage: jinn machine update NAME|SLUG|mch_… [--size s|m|l|xl] [--idle N] [--name NAME] [--timeout M] [--webhook URL] [--ref REF] [--setup CMD]… [--env K=V]… [--secret K[=V]]… [--clear-setup] [--clear-env]")
+	}
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	var req jinn.MachineUpdateRequest
-	if *size != "" {
+	if set["size"] {
 		req.Size = size
 	}
-	if *idle > 0 {
+	if set["idle"] {
 		req.IdleMinutes = idle
 	}
-	if *rename != "" {
+	if set["name"] {
 		req.Name = rename
 	}
-	if *timeout >= 0 {
+	if set["timeout"] {
 		req.TimeoutMinutes = timeout
 	}
-	if *webhook != "" {
+	if set["webhook"] {
 		req.Webhook = webhook
 	}
-	if *ref != "" {
+	if set["ref"] {
 		req.ExternalReference = ref
 	}
-	if req.Size == nil && req.IdleMinutes == nil && req.Name == nil && req.TimeoutMinutes == nil && req.Webhook == nil && req.ExternalReference == nil {
-		return usageError("pass --size, --idle, --name, --timeout, --webhook or --ref")
+	if *clearSetup {
+		empty := []string{}
+		req.Setup = &empty
+	} else if len(setup) > 0 {
+		s := []string(setup)
+		req.Setup = &s
+	}
+	if *clearEnv {
+		empty := []jinn.EnvVar{}
+		req.Environment = &empty
+	} else if len(env) > 0 || len(secrets) > 0 {
+		combined := append(append([]jinn.EnvVar(nil), env...), secrets...)
+		req.Environment = &combined
+	}
+	if req.Size == nil && req.IdleMinutes == nil && req.Name == nil && req.TimeoutMinutes == nil &&
+		req.Webhook == nil && req.ExternalReference == nil && req.Setup == nil && req.Environment == nil {
+		return usageError("pass at least one flag: --size, --idle, --name, --timeout, --webhook, --ref, --setup, --env, --secret, --clear-setup or --clear-env")
 	}
 	c, err := client()
 	if err != nil {
