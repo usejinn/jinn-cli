@@ -12,6 +12,7 @@
 //	jinn files [ls|cat|get|put] TARGET …         list, read, download, or upload files directly over SFTP
 //	jinn cp [--user USER] [--overwrite] LOCAL TARGET:PATH | TARGET:PATH LOCAL
 //	jinn shell [--user USER] TARGET              a terminal in a run or machine (default user jinn)
+//	jinn tunnel [--bind HOST] [--user USER] TARGET PORT [LOCAL:REMOTE…]  forward VM loopback ports locally
 //	jinn finish run_… [--failed REASON]          end a run
 //	jinn runs [--function NAME|fnc_…] [--state active|succeeded|failed] [--before CURSOR]
 //	jinn show TARGET                             print a run (or a machine's active run) as JSON
@@ -68,6 +69,7 @@ const usage = `jinn: run functions, manage machines, and act on runs.
   jinn files cat|get|put TARGET …
   jinn cp [--user USER] [--overwrite] LOCAL TARGET:PATH | TARGET:PATH LOCAL
   jinn shell [--user USER] TARGET
+  jinn tunnel [--bind HOST] [--user USER] TARGET PORT [LOCAL:REMOTE…]
   jinn finish run_… [--failed REASON]
   jinn runs [--function NAME|fnc_…] [--state active|succeeded|failed] [--before CURSOR]
   jinn show TARGET               jinn logs TARGET [--follow]
@@ -192,6 +194,8 @@ func main() {
 		err = finish(ctx, args)
 	case "shell":
 		err = shell(ctx, args)
+	case "tunnel":
+		err = tunnelCmd(ctx, args)
 	case "images":
 		err = images(ctx)
 	case "image":
