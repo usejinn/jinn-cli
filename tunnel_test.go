@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"io"
 	"net"
 	"net/http"
@@ -45,7 +47,26 @@ func TestParseTunnelPortSpec(t *testing.T) {
 }
 
 func TestRunTunnelRoundTrip(t *testing.T) {
-	// Fake tunnel relay that echoes any opened stream back to the client.
+	hostPub, hostPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostPubStr, err := jinn.FormatEd25519HostPublicKey(hostPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cPriv, cPubB64, err := jinn.NewE2EKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cPubKey, err := jinn.DecodeE2EPublicKey(cPubB64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const runID = "run_0123456789abcdef01234567"
+	const ticketID = "tkt_0123456789abcdef01234567"
+
+	// Fake E2E tunnel guest served over real coder/websocket (verifies stdlib wsClient <-> coder/websocket interop!).
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ws, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -53,22 +74,39 @@ func TestRunTunnelRoundTrip(t *testing.T) {
 		}
 		defer ws.CloseNow()
 		ctx := r.Context()
+		hello, ch, err := jinn.GuestE2EHandshake(hostPriv, "tunnel", runID, ticketID, cPubKey)
+		if err != nil {
+			return
+		}
+		if err := ws.Write(ctx, websocket.MessageBinary, hello); err != nil {
+			return
+		}
+		send := func(kind byte, payload []byte) {
+			wire, err := ch.Seal(kind, payload)
+			if err == nil {
+				_ = ws.Write(ctx, websocket.MessageBinary, wire)
+			}
+		}
 		for {
-			_, msg, err := ws.Read(ctx)
+			_, wire, err := ws.Read(ctx)
 			if err != nil {
 				return
 			}
-			kind, sid, payload, err := jinn.DecodeTunnelFrame(msg)
+			kind, body, err := ch.Open(wire)
+			if err != nil {
+				return
+			}
+			sid, payload, err := jinn.DecodeTunnelPayload(body)
 			if err != nil {
 				return
 			}
 			switch kind {
 			case jinn.TunnelOpen:
-				_ = ws.Write(ctx, websocket.MessageBinary, jinn.EncodeTunnelFrame(jinn.TunnelOpenOK, sid, nil))
+				send(jinn.TunnelOpenOK, jinn.EncodeTunnelPayload(sid, nil))
 			case jinn.TunnelData:
-				_ = ws.Write(ctx, websocket.MessageBinary, jinn.EncodeTunnelFrame(jinn.TunnelData, sid, payload))
+				send(jinn.TunnelData, jinn.EncodeTunnelPayload(sid, payload))
 			case jinn.TunnelCloseWrite:
-				_ = ws.Write(ctx, websocket.MessageBinary, jinn.EncodeTunnelFrame(jinn.TunnelCloseWrite, sid, nil))
+				send(jinn.TunnelCloseWrite, jinn.EncodeTunnelPayload(sid, nil))
 			}
 		}
 	}))
@@ -87,9 +125,14 @@ func TestRunTunnelRoundTrip(t *testing.T) {
 
 	var out, errOut bytes.Buffer
 	done := make(chan error, 1)
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/tunnel?ticket=tkt_test"
+	ticket := jinn.TunnelTicket{
+		Ticket:        ticketID,
+		RelayURL:      "ws" + strings.TrimPrefix(srv.URL, "http") + "/pipe",
+		HostPublicKey: hostPubStr,
+		Run:           runID,
+	}
 	go func() {
-		done <- runTunnel(ctx, "my-box", wsURL, []tunnelPortSpec{{BindHost: "127.0.0.1", LocalPort: localPort, RemotePort: 3000}}, &out, &errOut)
+		done <- runTunnel(ctx, "my-box", ticket, cPriv, []tunnelPortSpec{{BindHost: "127.0.0.1", LocalPort: localPort, RemotePort: 3000}}, &out, &errOut)
 	}()
 
 	// Wait until local listener is accepting connections.
@@ -107,7 +150,7 @@ func TestRunTunnelRoundTrip(t *testing.T) {
 		t.Fatal("could not connect to local tunnel listener")
 	}
 
-	want := "hello over jinn tunnel"
+	want := "hello over e2e jinn tunnel"
 	if _, err := io.WriteString(conn, want); err != nil {
 		t.Fatal(err)
 	}

@@ -43,13 +43,13 @@ A function without an agent starts a VM and waits for you. `jinn exec` runs a co
 
 ## Machines and SSH
 
-A machine is a persistent Linux VM with a fixed SSH address (`<slug>@ssh.usejinn.com`). It wakes automatically when you connect with SSH and saves its disk and stops after idle:
+A machine is a persistent Linux VM with a fixed end-to-end encrypted SSH address (`<slug>.ssh.usejinn.com`). It wakes automatically when you connect with SSH and saves its disk and stops after idle:
 
 ```sh
-jinn ssh-key init                            # generates ~/.ssh/id_ed25519 if missing, uploads .pub, configures ~/.ssh/config
+jinn ssh-key init                            # generates ~/.ssh/id_ed25519 if missing, uploads .pub, configures ProxyJump in ~/.ssh/config
 jinn machine create dev --size m --idle 10   # creates a stopped machine
-jinn ssh dev                                 # wakes and connects as jinn (or: ssh <slug>@ssh.usejinn.com)
-jinn ssh dev --user devuser                  # connects as a custom Linux user (devuser+<slug>@ssh.usejinn.com)
+jinn ssh dev                                 # wakes and connects as jinn (or: ssh <slug>.ssh.usejinn.com)
+jinn ssh dev --user devuser                  # connects as a custom Linux user (ssh devuser@<slug>.ssh.usejinn.com)
 ```
 
 Works directly with standard OpenSSH, Antigravity Remote SSH, VS Code Remote-SSH, `sftp`, `scp`, and loopback local port forwarding (`-L`). See [docs.usejinn.com/machines](https://docs.usejinn.com/machines).

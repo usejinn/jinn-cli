@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,7 +16,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/coder/websocket"
 	jinn "usejinn.com/go"
 )
 
@@ -86,7 +86,7 @@ func parsePortNum(s string, allowZero bool) (int, error) {
 }
 
 // tunnelCmd forwards one or more loopback TCP ports from a running machine or
-// active run to localhost through Jinn's WebSocket tunnel relay.
+// active run to localhost through an E2E encrypted pipe.
 //
 //	jinn tunnel [--bind 127.0.0.1] [--user USER] run_…|MACHINE PORT [LOCAL:REMOTE…]
 func tunnelCmd(ctx context.Context, args []string) error {
@@ -94,7 +94,6 @@ func tunnelCmd(ctx context.Context, args []string) error {
 	bindHost := fs.String("bind", "127.0.0.1", "local address to bind (default 127.0.0.1)")
 	user := fs.String("user", "", "Linux user inside the VM (default jinn)")
 	var positional []string
-	// Allow flags before or after positional arguments.
 	var flagArgs []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -132,7 +131,11 @@ func tunnelCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	req := jinn.TunnelRequest{User: *user}
+	priv, pub, err := jinn.NewE2EKeyPair()
+	if err != nil {
+		return err
+	}
+	req := jinn.TunnelRequest{User: *user, ClientPublicKey: pub}
 	var ticket jinn.TunnelTicket
 	if jinnRun(target) {
 		ticket, err = c.OpenTunnelWith(ctx, target, req)
@@ -142,10 +145,10 @@ func tunnelCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return runTunnel(ctx, target, ticket.URL(), specs, os.Stdout, os.Stderr)
+	return runTunnel(ctx, target, ticket, priv, specs, os.Stdout, os.Stderr)
 }
 
-func runTunnel(ctx context.Context, target, wsURL string, specs []tunnelPortSpec, out, errOut io.Writer) error {
+func runTunnel(ctx context.Context, target string, ticket jinn.TunnelTicket, priv *ecdh.PrivateKey, specs []tunnelPortSpec, out, errOut io.Writer) error {
 	// Bind local listeners first so port conflicts fail before opening a VM lease.
 	type boundForward struct {
 		spec tunnelPortSpec
@@ -172,18 +175,17 @@ func runTunnel(ctx context.Context, target, wsURL string, specs []tunnelPortSpec
 	defer closeBound()
 
 	dialCtx, cancelDial := context.WithTimeout(ctx, 15*time.Second)
-	ws, _, err := websocket.Dial(dialCtx, wsURL, nil)
+	pipe, err := jinn.DialE2E(dialCtx, ticket.RelayURL, "tunnel", ticket.Run, ticket.Ticket, ticket.HostPublicKey, priv)
 	cancelDial()
 	if err != nil {
 		return fmt.Errorf("connect tunnel: %w", err)
 	}
-	defer ws.CloseNow()
-	ws.SetReadLimit(64 << 10)
+	defer pipe.Close()
 
 	tctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	mux := newClientTunnelMux(tctx, ws, errOut)
+	mux := newClientTunnelMux(tctx, pipe, errOut)
 
 	if asJSON {
 		forwards := make([]tunnelPortSpec, len(bound))
@@ -192,7 +194,7 @@ func runTunnel(ctx context.Context, target, wsURL string, specs []tunnelPortSpec
 		}
 		emit(map[string]any{"target": target, "forwards": forwards})
 	} else {
-		fmt.Fprintf(out, "Tunneling %s:\n", target)
+		fmt.Fprintf(out, "Tunneling %s (E2E encrypted):\n", target)
 		for _, b := range bound {
 			fmt.Fprintf(out, "  %s:%d -> vm:%d\n", b.spec.BindHost, b.spec.LocalPort, b.spec.RemotePort)
 		}
@@ -217,7 +219,7 @@ func runTunnel(ctx context.Context, target, wsURL string, specs []tunnelPortSpec
 	go func() {
 		<-tctx.Done()
 		closeBound()
-		_ = ws.Close(websocket.StatusNormalClosure, "closed")
+		_ = pipe.Close()
 	}()
 
 	err = mux.readLoop()
@@ -234,11 +236,10 @@ func runTunnel(ctx context.Context, target, wsURL string, specs []tunnelPortSpec
 const maxClientRecvBuf = 2 * jinn.TunnelInitialWindow
 
 type clientTunnelMux struct {
-	ctx     context.Context
-	ws      *websocket.Conn
-	errOut  io.Writer
-	writeMu sync.Mutex
-	nextID  atomic.Uint32
+	ctx    context.Context
+	pipe   *jinn.E2EPipe
+	errOut io.Writer
+	nextID atomic.Uint32
 
 	mu      sync.Mutex
 	streams map[uint32]*clientTunnelStream
@@ -246,19 +247,17 @@ type clientTunnelMux struct {
 	wg      sync.WaitGroup
 }
 
-func newClientTunnelMux(ctx context.Context, ws *websocket.Conn, errOut io.Writer) *clientTunnelMux {
+func newClientTunnelMux(ctx context.Context, pipe *jinn.E2EPipe, errOut io.Writer) *clientTunnelMux {
 	return &clientTunnelMux{
 		ctx:     ctx,
-		ws:      ws,
+		pipe:    pipe,
 		errOut:  errOut,
 		streams: map[uint32]*clientTunnelStream{},
 	}
 }
 
-func (m *clientTunnelMux) send(frame []byte) error {
-	m.writeMu.Lock()
-	defer m.writeMu.Unlock()
-	return m.ws.Write(m.ctx, websocket.MessageBinary, frame)
+func (m *clientTunnelMux) send(kind byte, payload []byte) error {
+	return m.pipe.Send(kind, payload)
 }
 
 func (m *clientTunnelMux) handleLocalConn(conn net.Conn, remotePort uint16) {
@@ -287,7 +286,7 @@ func (m *clientTunnelMux) handleLocalConn(conn net.Conn, remotePort uint16) {
 	m.mu.Unlock()
 	defer m.wg.Done()
 
-	if err := m.send(jinn.EncodeTunnelOpen(id, remotePort)); err != nil {
+	if err := m.send(jinn.TunnelOpen, jinn.EncodeTunnelOpenPayload(id, remotePort)); err != nil {
 		m.removeStream(id, s)
 		return
 	}
@@ -322,14 +321,14 @@ func (m *clientTunnelMux) handleLocalConn(conn net.Conn, remotePort uint16) {
 
 func (m *clientTunnelMux) readLoop() error {
 	for {
-		_, msg, err := m.ws.Read(m.ctx)
+		kind, body, err := m.pipe.Recv()
 		if err != nil {
 			if m.ctx.Err() != nil {
 				return nil
 			}
 			return errors.New("tunnel disconnected")
 		}
-		kind, id, payload, err := jinn.DecodeTunnelFrame(msg)
+		id, payload, err := jinn.DecodeTunnelPayload(body)
 		if err != nil || id == 0 {
 			continue
 		}
@@ -388,7 +387,7 @@ func (m *clientTunnelMux) abortStream(id uint32, s *clientTunnelStream, notifyPe
 	}
 	m.mu.Unlock()
 	if notifyPeer && !was {
-		_ = m.send(jinn.EncodeTunnelFrame(jinn.TunnelClose, id, nil))
+		_ = m.send(jinn.TunnelClose, jinn.EncodeTunnelPayload(id, nil))
 	}
 }
 
@@ -520,7 +519,7 @@ func (s *clientTunnelStream) pumpToLocal() {
 		}
 		pendingCredit += uint32(n)
 		if pendingCredit >= jinn.TunnelWindowStep {
-			if err := s.mux.send(jinn.EncodeTunnelWindow(s.id, pendingCredit)); err != nil {
+			if err := s.mux.send(jinn.TunnelWindow, jinn.EncodeTunnelWindowPayload(s.id, pendingCredit)); err != nil {
 				s.mux.abortStream(s.id, s, false)
 				return
 			}
@@ -540,7 +539,7 @@ func (s *clientTunnelStream) pumpFromLocal() {
 				if !ok {
 					return
 				}
-				if werr := s.mux.send(jinn.EncodeTunnelFrame(jinn.TunnelData, s.id, data[:allowed])); werr != nil {
+				if werr := s.mux.send(jinn.TunnelData, jinn.EncodeTunnelPayload(s.id, data[:allowed])); werr != nil {
 					s.mux.abortStream(s.id, s, false)
 					return
 				}
@@ -549,7 +548,7 @@ func (s *clientTunnelStream) pumpFromLocal() {
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				_ = s.mux.send(jinn.EncodeTunnelFrame(jinn.TunnelCloseWrite, s.id, nil))
+				_ = s.mux.send(jinn.TunnelCloseWrite, jinn.EncodeTunnelPayload(s.id, nil))
 			} else {
 				s.mux.abortStream(s.id, s, true)
 			}

@@ -7,15 +7,13 @@ import (
 	"flag"
 	"os"
 	"strconv"
-	"sync"
 
-	"github.com/coder/websocket"
 	"golang.org/x/term"
 	jinn "usejinn.com/go"
 )
 
-// shell opens a terminal in a run or running machine: a login shell as jinn
-// (or --user), through Jinn's SSH relay. It exits with the shell's status.
+// shell opens an end-to-end encrypted login shell in a run or running machine
+// as jinn (or --user) through Jinn's blind relay. It exits with the shell's status.
 func shell(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("shell", flag.ContinueOnError)
 	user := fs.String("user", "", "Linux user inside the VM (default jinn)")
@@ -46,8 +44,13 @@ func shell(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	priv, pub, err := jinn.NewE2EKeyPair()
+	if err != nil {
+		return err
+	}
+	rows, cols := termSize()
 	var ticket jinn.TerminalTicket
-	req := jinn.TerminalRequest{User: *user}
+	req := jinn.TerminalRequest{User: *user, ClientPublicKey: pub, Rows: rows, Cols: cols}
 	if jinnRun(target) {
 		ticket, err = c.OpenTerminalWith(ctx, target, req)
 	} else {
@@ -56,25 +59,19 @@ func shell(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	rows, cols := termSize()
-	conn, _, err := websocket.Dial(ctx, ticket.URL(rows, cols), nil)
+	pipe, err := jinn.DialE2E(ctx, ticket.RelayURL, "terminal", ticket.Run, ticket.Ticket, ticket.HostPublicKey, priv)
 	if err != nil {
 		return err
 	}
-	defer conn.CloseNow()
-	conn.SetReadLimit(64 << 10)
+	defer pipe.Close()
+
 	old, err := term.MakeRaw(fd)
 	if err != nil {
 		return err
 	}
 	defer term.Restore(fd, old)
-	var mu sync.Mutex
-	writeFrame := func(frame []byte) error {
-		mu.Lock()
-		defer mu.Unlock()
-		return conn.Write(ctx, websocket.MessageBinary, frame)
-	}
-	// Each change of size goes to the shell, as a resize frame.
+
+	// Each change of size goes to the shell as an encrypted resize frame.
 	resized := make(chan struct{}, 1)
 	stopResize := notifyResize(resized)
 	defer stopResize()
@@ -85,14 +82,14 @@ func shell(ctx context.Context, args []string) error {
 				continue
 			}
 			rows, cols = r, c
-			_ = writeFrame(jinn.EncodeResizeFrame(rows, cols))
+			_ = pipe.Send(jinn.FrameResize, jinn.EncodeResizePayload(rows, cols))
 		}
 	}()
 	go func() {
 		buf := make([]byte, 16<<10)
 		for {
 			n, err := os.Stdin.Read(buf)
-			if n > 0 && writeFrame(jinn.EncodeTerminalFrame(jinn.FrameInput, buf[:n])) != nil {
+			if n > 0 && pipe.Send(jinn.FrameInput, buf[:n]) != nil {
 				return
 			}
 			if err != nil {
@@ -101,13 +98,9 @@ func shell(ctx context.Context, args []string) error {
 		}
 	}()
 	for {
-		_, msg, err := conn.Read(ctx)
+		kind, data, err := pipe.Recv()
 		if err != nil {
 			return errors.New("the terminal closed before its shell exited")
-		}
-		kind, data, err := jinn.DecodeTerminalFrame(msg)
-		if err != nil {
-			return err
 		}
 		switch kind {
 		case jinn.FrameOutput:

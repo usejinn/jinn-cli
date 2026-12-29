@@ -3,73 +3,177 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
-	"io"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
-	"time"
+
+	"github.com/coder/websocket"
+	jinn "usejinn.com/go"
 )
 
 func TestCLIFilesAndGapClosures(t *testing.T) {
+	hostPub, hostPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostPubStr, err := jinn.FormatEd25519HostPublicKey(hostPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	var (
 		mu          sync.Mutex
+		tickets     = map[string]string{}
+		tktSeq      atomic.Int32
 		files       = map[string][]byte{"/workspace/hello.txt": []byte("hello from vm\n")}
 		lastPatch   map[string]any
 		lastPublish map[string]any
 		cancelled   string
 		beforeSeen  string
 	)
+	const runID = "run_0123456789abcdef01234567"
+
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == "POST" && (r.URL.Path == "/v1/machines/my-box/files" || r.URL.Path == "/v1/runs/run_0123456789abcdef01234567/files"):
+		case r.Method == "POST" && (r.URL.Path == "/v1/machines/my-box/files" || r.URL.Path == "/v1/runs/"+runID+"/files"):
+			var req jinn.FilesRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			tkt := fmt.Sprintf("tkt_%024d", tktSeq.Add(1))
+			mu.Lock()
+			tickets[tkt] = req.ClientPublicKey
+			mu.Unlock()
 			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(map[string]string{"ticket": "tkt_1", "relay_url": srv.URL + "/files"})
-		case r.Method == "POST" && r.URL.Path == "/files/sessions":
-			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(map[string]any{"token": "fs_1", "idle_seconds": 300})
-		case r.Method == "DELETE" && r.URL.Path == "/files/sessions":
-			w.WriteHeader(http.StatusNoContent)
-		case r.URL.Path == "/files/list":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"entries": []map[string]any{
-					{"name": "hello.txt", "type": "file", "size": 14},
-					{"name": "src", "type": "directory"},
-				},
+			_ = json.NewEncoder(w).Encode(jinn.FilesTicket{
+				Ticket:        tkt,
+				RelayURL:      "ws" + strings.TrimPrefix(srv.URL, "http") + "/pipe",
+				HostPublicKey: hostPubStr,
+				Run:           runID,
 			})
-		case r.URL.Path == "/files/raw":
-			p := r.URL.Query().Get("path")
-			if r.Method == "PUT" {
-				b, _ := io.ReadAll(r.Body)
-				mu.Lock()
-				if _, ok := files[p]; ok && r.URL.Query().Get("overwrite") != "1" {
-					mu.Unlock()
-					w.WriteHeader(http.StatusConflict)
-					_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": "already_exists", "message": "exists"}})
+		case r.URL.Path == "/pipe":
+			tkt := r.URL.Query().Get("ticket")
+			mu.Lock()
+			cPubStr := tickets[tkt]
+			mu.Unlock()
+			cPub, err := jinn.DecodeE2EPublicKey(cPubStr)
+			if err != nil {
+				http.Error(w, "bad ticket", http.StatusUnauthorized)
+				return
+			}
+			ws, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer ws.CloseNow()
+			ctx := r.Context()
+			hello, ch, err := jinn.GuestE2EHandshake(hostPriv, "files", runID, tkt, cPub)
+			if err != nil {
+				return
+			}
+			if err := ws.Write(ctx, websocket.MessageBinary, hello); err != nil {
+				return
+			}
+			send := func(kind byte, reqID uint32, body []byte) {
+				p := make([]byte, 4+len(body))
+				binary.BigEndian.PutUint32(p[0:4], reqID)
+				copy(p[4:], body)
+				if wire, err := ch.Seal(kind, p); err == nil {
+					_ = ws.Write(ctx, websocket.MessageBinary, wire)
+				}
+			}
+			sendResp := func(reqID uint32, resp jinn.FileRPCResponse) {
+				b, _ := json.Marshal(resp)
+				send(jinn.FileFrameResp, reqID, b)
+			}
+			sendData := func(reqID uint32, eof bool, data []byte) {
+				b := make([]byte, 1+len(data))
+				if eof {
+					b[0] = jinn.FileDataFlagEOF
+				}
+				copy(b[1:], data)
+				send(jinn.FileFrameData, reqID, b)
+			}
+			pendingWrites := map[uint32]*struct {
+				path      string
+				overwrite bool
+				buf       bytes.Buffer
+			}{}
+			for {
+				_, wire, err := ws.Read(ctx)
+				if err != nil {
 					return
 				}
-				files[p] = b
-				mu.Unlock()
-				w.WriteHeader(http.StatusNoContent)
-				return
+				kind, payload, err := ch.Open(wire)
+				if err != nil || len(payload) < 4 {
+					return
+				}
+				reqID := binary.BigEndian.Uint32(payload[0:4])
+				body := payload[4:]
+				if kind == jinn.FileFrameReq {
+					var req jinn.FileRPCRequest
+					_ = json.Unmarshal(body, &req)
+					switch req.Op {
+					case "list":
+						sendResp(reqID, jinn.FileRPCResponse{
+							OK: true,
+							Entries: []jinn.RemoteFileEntry{
+								{Name: "hello.txt", Type: "file", Size: 14},
+								{Name: "src", Type: "directory"},
+							},
+						})
+					case "read":
+						mu.Lock()
+						data, ok := files[req.Path]
+						mu.Unlock()
+						if !ok {
+							sendResp(reqID, jinn.FileRPCResponse{Status: 404, Code: "not_found", Error: "missing"})
+							continue
+						}
+						sendResp(reqID, jinn.FileRPCResponse{OK: true, Size: int64(len(data))})
+						sendData(reqID, true, data)
+					case "write":
+						mu.Lock()
+						_, exists := files[req.Path]
+						mu.Unlock()
+						if exists && !req.Overwrite {
+							sendResp(reqID, jinn.FileRPCResponse{Status: 409, Code: "already_exists", Error: "exists"})
+							continue
+						}
+						pendingWrites[reqID] = &struct {
+							path      string
+							overwrite bool
+							buf       bytes.Buffer
+						}{path: req.Path, overwrite: req.Overwrite}
+					}
+				} else if kind == jinn.FileFrameData && len(body) >= 1 {
+					pw := pendingWrites[reqID]
+					if pw == nil {
+						continue
+					}
+					pw.buf.Write(body[1:])
+					if body[0]&jinn.FileDataFlagEOF != 0 {
+						delete(pendingWrites, reqID)
+						mu.Lock()
+						files[pw.path] = append([]byte(nil), pw.buf.Bytes()...)
+						mu.Unlock()
+						sendResp(reqID, jinn.FileRPCResponse{OK: true, Path: pw.path, Bytes: int64(pw.buf.Len())})
+					}
+				}
 			}
-			mu.Lock()
-			data, ok := files[p]
-			mu.Unlock()
-			if !ok {
-				w.WriteHeader(http.StatusNotFound)
-				return
-			}
-			http.ServeContent(w, r, "f", time.Time{}, bytes.NewReader(data))
 		case r.Method == "GET" && (r.URL.Path == "/v1/machines/my-box" || r.URL.Path == "/v1/machines/mch_1"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id": "mch_1", "slug": "my-box", "state": "running", "size": "m", "idle_minutes": 10,
-				"active_run": "run_0123456789abcdef01234567",
+				"active_run": runID,
 			})
 		case r.Method == "POST" && r.URL.Path == "/v1/machines/my-box/start":
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": "mch_1", "slug": "my-box", "state": "starting"})
@@ -79,14 +183,14 @@ func TestCLIFilesAndGapClosures(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&lastPatch)
 			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": "mch_1", "slug": "my-box", "state": "stopped", "size": "l", "idle_minutes": 15})
-		case r.Method == "GET" && r.URL.Path == "/v1/runs/run_0123456789abcdef01234567":
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": "run_0123456789abcdef01234567", "machine": "mch_1", "state": "running"})
-		case r.Method == "GET" && r.URL.Path == "/v1/runs/run_0123456789abcdef01234567/commands":
+		case r.Method == "GET" && r.URL.Path == "/v1/runs/"+runID:
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": runID, "machine": "mch_1", "state": "running"})
+		case r.Method == "GET" && r.URL.Path == "/v1/runs/"+runID+"/commands":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"state": "running", "sequence": 3,
 				"commands": []map[string]any{{"id": "cmd_1", "kind": "bash", "state": "running", "source": "caller", "sequence": 3}},
 			})
-		case r.Method == "POST" && r.URL.Path == "/v1/runs/run_0123456789abcdef01234567/commands/cmd_1/cancel":
+		case r.Method == "POST" && r.URL.Path == "/v1/runs/"+runID+"/commands/cmd_1/cancel":
 			mu.Lock()
 			cancelled = "cmd_1"
 			mu.Unlock()
@@ -112,7 +216,7 @@ func TestCLIFilesAndGapClosures(t *testing.T) {
 			beforeSeen = r.URL.Query().Get("before")
 			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"runs": []map[string]any{{"id": "run_0123456789abcdef01234567", "machine": "mch_1", "state": "running"}},
+				"runs": []map[string]any{{"id": runID, "machine": "mch_1", "state": "running"}},
 				"next": "cur_2",
 			})
 		default:
@@ -126,7 +230,7 @@ func TestCLIFilesAndGapClosures(t *testing.T) {
 	t.Setenv("MY_SECRET", "top-secret-val")
 	ctx := context.Background()
 
-	// 1. jinn files ls / cat / put / get / cp on machine & run
+	// 1. jinn files ls / cat / put / get / cp on machine & run (E2E encrypted)
 	out, err := stdout(t, func() error { return filesCmd(ctx, []string{"ls", "my-box"}) })
 	if err != nil || !strings.Contains(out, "hello.txt") || !strings.Contains(out, "src/") {
 		t.Fatalf("files ls: %q %v", out, err)
@@ -151,7 +255,7 @@ func TestCLIFilesAndGapClosures(t *testing.T) {
 
 	// 2. Machine resolution for show, commands, command cancel
 	out, err = stdout(t, func() error { return show(ctx, []string{"my-box"}) })
-	if err != nil || !strings.Contains(out, "run_0123456789abcdef01234567") {
+	if err != nil || !strings.Contains(out, runID) {
 		t.Fatalf("show machine: %q %v", out, err)
 	}
 	out, err = stdout(t, func() error { return commandsCmd(ctx, []string{"my-box"}) })

@@ -125,26 +125,31 @@ func sshKeyInit(ctx context.Context, args []string) error {
 		}
 		if !asJSON {
 			if added {
-				fmt.Printf("%s added Host ssh.usejinn.com to %s\n", paint(green, "✓"), cfgPath)
+				fmt.Printf("%s added *.ssh.usejinn.com ProxyJump config to %s\n", paint(green, "✓"), cfgPath)
 			} else {
-				fmt.Printf("%s %s already configures ssh.usejinn.com\n", paint(green, "✓"), cfgPath)
+				fmt.Printf("%s %s already configures *.ssh.usejinn.com\n", paint(green, "✓"), cfgPath)
 			}
 		}
 	}
 	return nil
 }
 
-// ensureSSHConfig appends a Host block for host pointing to privPath in
-// cfgPath if no Host entry already names host. It returns true when it wrote
-// a new block.
+// ensureSSHConfig appends ProxyJump Host blocks for *.<host> and <host>
+// pointing to privPath in cfgPath when absent. It returns true when it wrote
+// at least one new block.
 func ensureSSHConfig(cfgPath, home, host, privPath string) (bool, error) {
 	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
 		return false, err
 	}
 	var existing []byte
+	wildcard := "*." + host
+	hasWildcard := false
+	hasJump := false
 	if b, err := os.ReadFile(cfgPath); err == nil {
 		existing = b
-		if sshConfigHasHost(string(b), host) {
+		hasWildcard = sshConfigHasHost(string(b), wildcard)
+		hasJump = sshConfigHasHost(string(b), host)
+		if hasWildcard && hasJump {
 			return false, nil
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -159,7 +164,17 @@ func ensureSSHConfig(cfgPath, home, host, privPath string) (bool, error) {
 	if strings.ContainsAny(idFile, " \t") {
 		idFile = fmt.Sprintf("%q", idFile)
 	}
-	block := fmt.Sprintf("# Added by jinn ssh-key init\nHost %s\n    IdentityFile %s\n    IdentitiesOnly yes\n    ServerAliveInterval 30\n", host, idFile)
+	var blocks []string
+	if !hasWildcard {
+		blocks = append(blocks, fmt.Sprintf("# Added by jinn ssh-key init\nHost %s\n    User jinn\n    ProxyJump relay@%s\n    IdentityFile %s\n    IdentitiesOnly yes\n    ServerAliveInterval 30\n", wildcard, host, idFile))
+	}
+	if !hasJump {
+		hdr := ""
+		if len(blocks) == 0 {
+			hdr = "# Added by jinn ssh-key init\n"
+		}
+		blocks = append(blocks, fmt.Sprintf("%sHost %s\n    IdentityFile %s\n    IdentitiesOnly yes\n    ServerAliveInterval 30\n", hdr, host, idFile))
+	}
 	var out strings.Builder
 	if len(existing) > 0 {
 		out.Write(existing)
@@ -168,7 +183,7 @@ func ensureSSHConfig(cfgPath, home, host, privPath string) (bool, error) {
 		}
 		out.WriteByte('\n')
 	}
-	out.WriteString(block)
+	out.WriteString(strings.Join(blocks, "\n"))
 	perm := os.FileMode(0o600)
 	if info, err := os.Stat(cfgPath); err == nil {
 		perm = info.Mode().Perm()
@@ -681,9 +696,9 @@ func sshConnect(ctx context.Context, args []string) error {
 	if err := fs.Parse(args[1:]); err != nil {
 		return usageError(err.Error())
 	}
-	var dest string
+	var host string
 	if jinnRun(targetRef) {
-		dest = targetRef + "@ssh.usejinn.com"
+		host = targetRef + ".ssh.usejinn.com"
 	} else {
 		c, err := client()
 		if err != nil {
@@ -693,15 +708,20 @@ func sshConnect(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		dest = m.SSH
-		if dest == "" {
-			dest = m.Slug + "@ssh.usejinn.com"
+		host = m.SSH
+		if host == "" {
+			host = m.Slug + ".ssh.usejinn.com"
 		}
 	}
-	if *user != "" && *user != "jinn" {
-		dest = *user + "+" + dest
+	jumpHost := "ssh.usejinn.com"
+	if idx := strings.Index(host, ".ssh."); idx > 0 {
+		jumpHost = host[idx+1:]
 	}
-	sshArgs := append([]string{dest}, fs.Args()...)
+	loginUser := *user
+	if loginUser == "" {
+		loginUser = "jinn"
+	}
+	sshArgs := append([]string{"-J", "relay@" + jumpHost, loginUser + "@" + host}, fs.Args()...)
 	cmd := exec.CommandContext(ctx, "ssh", sshArgs...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
