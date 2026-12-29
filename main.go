@@ -52,17 +52,20 @@ import (
 const usage = `jinn: run functions, manage machines, and act on runs.
 
   jinn login
-  jinn machines                  jinn machine create [NAME] [--size s|m|l|xl] [--image IMG] [--idle 10] [--timeout M] [--env K=V]… [--secret K[=V]]… [--setup CMD]… [--webhook URL] [--ref REF]
+  jinn machines                  jinn machine create [NAME] [--pool POOL] [--size s|m|l|xl] [--image IMG] [--idle 10] [--timeout M] [--env K=V]… [--secret K[=V]]… [--setup CMD]… [--webhook URL] [--ref REF]
   jinn machine show|snapshot|rm NAME|SLUG|mch_…
   jinn machine start NAME|SLUG|mch_… [--env K=V]… [--secret K[=V]]… [--webhook URL] [--ref REF] [--wait]
   jinn machine stop NAME|SLUG|mch_… [--wait]
   jinn machine heartbeat NAME|SLUG|mch_… [--lease ID] [--ttl SECONDS] [--release]
-  jinn machine update NAME|SLUG|mch_… [--size s|m|l|xl] [--idle N] [--name NAME] [--timeout M] [--webhook URL] [--ref REF] [--setup CMD]… [--env K=V]… [--secret K[=V]]… [--clear-setup] [--clear-env]
+  jinn machine update NAME|SLUG|mch_… [--pool POOL] [--size s|m|l|xl] [--idle N] [--name NAME] [--timeout M] [--webhook URL] [--ref REF] [--setup CMD]… [--env K=V]… [--secret K[=V]]… [--clear-setup] [--clear-env]
+  jinn pools                     jinn pool create NAME [--storage managed|zero-knowledge] [--fallback managed]
+  jinn pool show|update|rm NAME …
+  jinn hosts [--pool NAME]       jinn host create|join|drain|undrain|rm …
   jinn ssh TARGET [--user USER] [-- SSH_ARGS…]
   jinn ssh-keys                  jinn ssh-key init|add|rm …
   jinn functions                 jinn function show|rm NAME|fnc_…
   jinn publish function.json
-  jinn run NAME|fnc_… [--prompt PROMPT] [--in DIR] [--out DIR] [--image IMG] [--env K=V]… [--secret K[=V]]… [--version N] [--webhook URL] [--ref REF] [--idempotency-key KEY] [--detach]
+  jinn run NAME|fnc_… [--pool POOL] [--prompt PROMPT] [--in DIR] [--out DIR] [--image IMG] [--env K=V]… [--secret K[=V]]… [--version N] [--webhook URL] [--ref REF] [--idempotency-key KEY] [--detach]
   jinn exec TARGET [--workdir D] [--timeout T] -- COMMAND…
   jinn commands TARGET [--since N]   jinn command show|cancel TARGET cmd_…
   jinn files [ls] TARGET [PATH] [--user USER]
@@ -158,6 +161,14 @@ func main() {
 		err = machines(ctx)
 	case "machine":
 		err = machine(ctx, args)
+	case "pools":
+		err = poolsCmd(ctx)
+	case "pool":
+		err = poolCmd(ctx, args)
+	case "hosts":
+		err = hostsCmd(ctx, args)
+	case "host":
+		err = hostCmd(ctx, args)
 	case "ssh":
 		err = sshConnect(ctx, args)
 	case "ssh-keys":
@@ -471,6 +482,7 @@ func run(ctx context.Context, args []string) error {
 	in := fs.String("in", "", "the input folder")
 	out := fs.String("out", "", "where to put the output folder")
 	img := fs.String("image", "", "the disk to boot instead of the function's: img_… or a base")
+	pool := fs.String("pool", "", "BYO host pool name (overrides the function's pool)")
 	var env envFlags
 	var secrets secretFlags
 	fs.Var(&env, "env", "a variable for the run's commands, NAME=value (repeat it)")
@@ -492,7 +504,7 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	allEnv := append(append([]jinn.EnvVar(nil), env...), secrets...)
-	req := jinn.RunRequest{Prompt: *prompt, Version: *version, Image: *img, Environment: allEnv, Webhook: *webhook, ExternalReference: *ref, IdempotencyKey: *once}
+	req := jinn.RunRequest{Prompt: *prompt, Version: *version, Image: *img, Pool: *pool, Environment: allEnv, Webhook: *webhook, ExternalReference: *ref, IdempotencyKey: *once}
 	if *in != "" {
 		if req.Input, err = c.UploadFolder(ctx, *in); err != nil {
 			return err

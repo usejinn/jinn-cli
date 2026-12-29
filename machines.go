@@ -287,7 +287,11 @@ func machines(ctx context.Context) error {
 		if name == "" {
 			name = "-"
 		}
-		fmt.Printf("%-28s %-20s %-18s %-8s %-3s %s\n", m.ID, m.Slug, name, m.State, m.Size, m.SSH)
+		pool := m.Pool
+		if pool == "" {
+			pool = "managed"
+		}
+		fmt.Printf("%-28s %-20s %-18s %-12s %-8s %-3s %s\n", m.ID, m.Slug, name, pool, m.State, m.Size, m.SSH)
 	}
 	return nil
 }
@@ -333,6 +337,7 @@ func machineCreate(ctx context.Context, args []string) error {
 		args = args[1:]
 	}
 	fs := flag.NewFlagSet("machine create", flag.ContinueOnError)
+	pool := fs.String("pool", "", "BYO host pool name (empty = Jinn-managed compute)")
 	size := fs.String("size", "", "machine size: s, m, l or xl (default m)")
 	img := fs.String("image", "", "starting image: img_… or base name")
 	idle := fs.Int("idle", 0, "idle stop timeout in minutes (default 10)")
@@ -360,6 +365,7 @@ func machineCreate(ctx context.Context, args []string) error {
 	allEnv := append(append([]jinn.EnvVar(nil), env...), secrets...)
 	m, err := c.CreateMachine(ctx, jinn.MachineRequest{
 		Name:              name,
+		Pool:              *pool,
 		Size:              *size,
 		Image:             *img,
 		IdleMinutes:       *idle,
@@ -401,6 +407,9 @@ func machineShow(ctx context.Context, args []string) error {
 	fmt.Printf("slug:    %s\n", m.Slug)
 	if m.Name != "" {
 		fmt.Printf("name:    %s\n", m.Name)
+	}
+	if m.Pool != "" {
+		fmt.Printf("pool:    %s\n", m.Pool)
 	}
 	fmt.Printf("state:   %s\n", m.State)
 	fmt.Printf("size:    %s\n", m.Size)
@@ -546,6 +555,7 @@ func machineUpdate(ctx context.Context, args []string) error {
 		return usageError("usage: jinn machine update NAME|SLUG|mch_… [--size s|m|l|xl] [--idle N] [--name NAME] [--timeout M] [--webhook URL] [--ref REF] [--setup CMD]… [--env K=V]… [--secret K[=V]]… [--clear-setup] [--clear-env]")
 	}
 	fs := flag.NewFlagSet("machine update", flag.ContinueOnError)
+	pool := fs.String("pool", "", "new BYO host pool name (empty string switches to managed; stopped machines only)")
 	size := fs.String("size", "", "new size: s, m, l or xl (stopped machines only)")
 	idle := fs.Int("idle", 0, "new idle stop timeout in minutes")
 	rename := fs.String("name", "", "new name (empty string clears)")
@@ -569,6 +579,9 @@ func machineUpdate(ctx context.Context, args []string) error {
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	var req jinn.MachineUpdateRequest
+	if set["pool"] {
+		req.Pool = pool
+	}
 	if set["size"] {
 		req.Size = size
 	}
@@ -601,9 +614,9 @@ func machineUpdate(ctx context.Context, args []string) error {
 		combined := append(append([]jinn.EnvVar(nil), env...), secrets...)
 		req.Environment = &combined
 	}
-	if req.Size == nil && req.IdleMinutes == nil && req.Name == nil && req.TimeoutMinutes == nil &&
+	if req.Pool == nil && req.Size == nil && req.IdleMinutes == nil && req.Name == nil && req.TimeoutMinutes == nil &&
 		req.Webhook == nil && req.ExternalReference == nil && req.Setup == nil && req.Environment == nil {
-		return usageError("pass at least one flag: --size, --idle, --name, --timeout, --webhook, --ref, --setup, --env, --secret, --clear-setup or --clear-env")
+		return usageError("pass at least one flag: --pool, --size, --idle, --name, --timeout, --webhook, --ref, --setup, --env, --secret, --clear-setup or --clear-env")
 	}
 	c, err := client()
 	if err != nil {
