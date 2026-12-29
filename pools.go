@@ -266,8 +266,9 @@ func hostCreate(ctx context.Context, args []string) error {
 	}
 	fmt.Printf("%s registered host %s in pool %s\n", paint(green, "✓"), paint(cyan, res.Host.ID), res.Host.Pool)
 	fmt.Printf("\nRun on your Linux x86_64 machine (with /dev/kvm):\n")
-	fmt.Printf("  RUNNER_ID=%s RUNNER_TOKEN=%s RUNNER_URL=%s RELAY_URL=%s \\\n", res.Host.ID, res.Token, res.RunnerURL, res.RelayURL)
-	fmt.Printf("    curl -fsSL https://usejinn.com/install-host.sh | sudo -E sh\n")
+	fmt.Printf("  curl -fsSL https://usejinn.com/install-host.sh | sudo \\\n")
+	fmt.Printf("    RUNNER_ID=%s RUNNER_TOKEN=%s \\\n", res.Host.ID, res.Token)
+	fmt.Printf("    RUNNER_URL=%s RELAY_URL=%s sh\n", res.RunnerURL, res.RelayURL)
 	fmt.Fprintf(os.Stderr, "\nSave the token now — Jinn stores only its SHA-256 hash.\n")
 	return nil
 }
