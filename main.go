@@ -9,7 +9,7 @@
 //	jinn exec TARGET [--workdir D] [--timeout T] -- COMMAND…
 //	jinn commands TARGET [--since N]             list commands on a run or running machine
 //	jinn command show|cancel TARGET cmd_…        inspect or cancel a command
-//	jinn files [ls|cat|get|put] TARGET …         list, read, download, or upload files directly over SFTP
+//	jinn files [ls|cat|get|put] TARGET …         list, read, download, or upload files over E2E encrypted /pipe
 //	jinn cp [--user USER] [--overwrite] LOCAL TARGET:PATH | TARGET:PATH LOCAL
 //	jinn shell [--user USER] TARGET              a terminal in a run or machine (default user jinn)
 //	jinn tunnel [--bind HOST] [--user USER] TARGET PORT [LOCAL:REMOTE…]  forward VM loopback ports locally
