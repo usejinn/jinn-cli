@@ -91,25 +91,8 @@ func tunnelCmd(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("tunnel", flag.ContinueOnError)
 	bindHost := fs.String("bind", "127.0.0.1", "local address to bind (default 127.0.0.1)")
 	user := fs.String("user", "", "Linux user inside the VM (default jinn)")
-	var positional []string
-	var flagArgs []string
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" {
-			positional = append(positional, args[i+1:]...)
-			break
-		}
-		if strings.HasPrefix(a, "-") {
-			flagArgs = append(flagArgs, a)
-			if !strings.Contains(a, "=") && i+1 < len(args) {
-				i++
-				flagArgs = append(flagArgs, args[i])
-			}
-			continue
-		}
-		positional = append(positional, a)
-	}
-	if err := fs.Parse(flagArgs); err != nil {
+	positional, err := parseTargetFlags(fs, args)
+	if err != nil {
 		return usageError(err.Error())
 	}
 	if len(positional) < 2 {

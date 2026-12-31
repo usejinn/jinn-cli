@@ -412,7 +412,6 @@ func bootstrapHostBinary(ctx context.Context, runnerURL, runnerID, token, dst st
 	body, _ := json.Marshal(map[string]any{
 		"op":       "poll",
 		"host":     runnerID + ":join" + hex.EncodeToString(boot),
-		"wait":     0,
 		"draining": true,
 		"software": map[string]string{"arch": "amd64", "host": zero, "kernel": zero, "e2fsck": zero},
 	})
