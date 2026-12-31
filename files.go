@@ -40,7 +40,7 @@ func closeFilesClient(fc *jinn.FilesClient) {
 	_ = fc.Close(ctx)
 }
 
-// filesCmd provides direct SFTP-backed file access on active runs and running machines:
+// filesCmd provides direct E2E-encrypted file access on active runs and running machines:
 //
 //	jinn files [ls] TARGET [PATH] [--user USER]
 //	jinn files cat TARGET PATH [--user USER]
@@ -301,7 +301,7 @@ func splitRemote(arg string) (target, remotePath string, ok bool) {
 	return target, remotePath, true
 }
 
-// cp copies a file directly over the SFTP files relay to or from an active run
+// cp copies a file directly over the E2E files pipe to or from an active run
 // or running machine.
 func cp(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("cp", flag.ContinueOnError)

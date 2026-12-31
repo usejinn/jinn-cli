@@ -341,6 +341,21 @@ func hostJoin(ctx context.Context, args []string) error {
 		}
 	}
 
+	var ak, sk string
+	if *s3Bucket != "" {
+		ak = *s3AccessKey
+		if ak == "" {
+			ak = os.Getenv("S3_ACCESS_KEY")
+		}
+		sk = *s3SecretKey
+		if sk == "" {
+			sk = os.Getenv("S3_SECRET_KEY")
+		}
+		if ak == "" || sk == "" {
+			return errors.New("--s3-bucket requires --s3-access-key/--s3-secret-key (or S3_ACCESS_KEY/S3_SECRET_KEY)")
+		}
+	}
+
 	c, err := client()
 	if err != nil {
 		return err
@@ -365,17 +380,6 @@ func hostJoin(ctx context.Context, args []string) error {
 	}
 	env := append(os.Environ(), "RUNNER_TOKEN="+res.Token)
 	if *s3Bucket != "" {
-		ak := *s3AccessKey
-		if ak == "" {
-			ak = os.Getenv("S3_ACCESS_KEY")
-		}
-		sk := *s3SecretKey
-		if sk == "" {
-			sk = os.Getenv("S3_SECRET_KEY")
-		}
-		if ak == "" || sk == "" {
-			return errors.New("--s3-bucket requires --s3-access-key/--s3-secret-key (or S3_ACCESS_KEY/S3_SECRET_KEY)")
-		}
 		installArgs = append(installArgs,
 			"--s3-bucket", *s3Bucket,
 			"--s3-endpoint", *s3Endpoint,
