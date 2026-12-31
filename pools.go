@@ -353,21 +353,17 @@ func hostJoin(ctx context.Context, args []string) error {
 	if err := bootstrapHostBinary(ctx, res.RunnerURL, res.Host.ID, res.Token, "/usr/local/sbin/jinn-host"); err != nil {
 		return err
 	}
-	for _, dir := range []string{"/etc/modules-load.d", "/etc/sysctl.d", "/etc/tmpfiles.d", "/etc/jinn", "/var/log/jinn", *dataDir} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
-		}
-	}
-	_ = exec.CommandContext(ctx, "modprobe", "kvm").Run()
-	_ = exec.CommandContext(ctx, "modprobe", "vhost_vsock").Run()
-	_ = os.WriteFile("/etc/modules-load.d/jinn.conf", []byte("kvm\nvhost_vsock\n"), 0o644)
-	_ = os.WriteFile("/etc/sysctl.d/98-jinn-forwarding.conf", []byte("net.ipv4.ip_forward = 1\nvm.max_map_count = 262144\n"), 0o644)
-	_ = exec.CommandContext(ctx, "sysctl", "-w", "net.ipv4.ip_forward=1", "vm.max_map_count=262144").Run()
-	_ = os.WriteFile("/sys/kernel/mm/ksm/run", []byte("0\n"), 0o644)
-	_ = os.WriteFile("/etc/tmpfiles.d/jinn-ksm.conf", []byte("w /sys/kernel/mm/ksm/run - - - - 0\n"), 0o644)
-	configureHostFirewallForwarding(ctx)
 
-	storage := map[string]any{}
+	installArgs := []string{
+		"install",
+		"--runner-id", res.Host.ID,
+		"--runner-url", res.RunnerURL,
+		"--relay-url", res.RelayURL,
+		"--data-dir", *dataDir,
+		"--memory-mib", fmt.Sprintf("%d", *memMiB),
+		"--vcpus", fmt.Sprintf("%d", *vcpus),
+	}
+	env := append(os.Environ(), "RUNNER_TOKEN="+res.Token)
 	if *s3Bucket != "" {
 		ak := *s3AccessKey
 		if ak == "" {
@@ -380,58 +376,26 @@ func hostJoin(ctx context.Context, args []string) error {
 		if ak == "" || sk == "" {
 			return errors.New("--s3-bucket requires --s3-access-key/--s3-secret-key (or S3_ACCESS_KEY/S3_SECRET_KEY)")
 		}
-		storage["s3"] = map[string]any{
-			"endpoint":          *s3Endpoint,
-			"bucket":            *s3Bucket,
-			"region":            *s3Region,
-			"prefix":            *s3Prefix,
-			"path_style":        *s3PathStyle,
-			"access_key_id":     ak,
-			"secret_access_key": sk,
-		}
+		installArgs = append(installArgs,
+			"--s3-bucket", *s3Bucket,
+			"--s3-endpoint", *s3Endpoint,
+			"--s3-region", *s3Region,
+			"--s3-prefix", *s3Prefix,
+			fmt.Sprintf("--s3-path-style=%v", *s3PathStyle),
+		)
+		env = append(env, "S3_ACCESS_KEY="+ak, "S3_SECRET_KEY="+sk)
 	} else if *storeDir != "" {
-		storage["dir"] = *storeDir
+		installArgs = append(installArgs, "--store-dir", *storeDir)
 	}
 
-	cfgDoc := map[string]any{
-		"runner_id":    res.Host.ID,
-		"runner_token": res.Token,
-		"runner_url":   res.RunnerURL,
-		"relay_url":    res.RelayURL,
-		"data_dir":     *dataDir,
-		"memory_mib":   *memMiB,
-		"vcpus":        *vcpus,
-		"storage":      storage,
+	cmd := exec.CommandContext(ctx, "/usr/local/sbin/jinn-host", installArgs...)
+	cmd.Env = env
+	if !asJSON {
+		cmd.Stdout = os.Stdout
 	}
-	cfgBytes, _ := json.MarshalIndent(cfgDoc, "", "  ")
-	if err := os.WriteFile("/etc/jinn/host.json", append(cfgBytes, '\n'), 0o600); err != nil {
-		return err
-	}
-	const unit = `[Unit]
-Description=Jinn BYO VM host
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-ExecStart=/usr/local/sbin/jinn-host --config /etc/jinn/host.json
-StandardOutput=append:/var/log/jinn/host.log
-StandardError=append:/var/log/jinn/host.log
-Restart=always
-RestartSec=1
-LimitNOFILE=1048576
-
-[Install]
-WantedBy=multi-user.target
-`
-	if err := os.WriteFile("/etc/systemd/system/jinn-host.service", []byte(unit), 0o644); err != nil {
-		return err
-	}
-	if out, err := exec.CommandContext(ctx, "systemctl", "daemon-reload").CombinedOutput(); err != nil {
-		return fmt.Errorf("systemctl daemon-reload: %w: %s", err, strings.TrimSpace(string(out)))
-	}
-	if out, err := exec.CommandContext(ctx, "systemctl", "enable", "--now", "jinn-host").CombinedOutput(); err != nil {
-		return fmt.Errorf("systemctl enable --now jinn-host: %w: %s", err, strings.TrimSpace(string(out)))
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("jinn-host install: %w", err)
 	}
 	if asJSON {
 		emit(res.Host)
@@ -542,46 +506,5 @@ func hostStatus(h jinn.Host) string {
 		return "online"
 	default:
 		return "offline"
-	}
-}
-
-// configureHostFirewallForwarding adds one scoped outbound-initiated forward
-// rule for Jinn VM interfaces (fnvh+) when UFW or firewalld is active, logging
-// loudly so the operator always sees the exact firewall change.
-func configureHostFirewallForwarding(ctx context.Context) {
-	if _, err := exec.LookPath("ufw"); err == nil {
-		if out, err := exec.CommandContext(ctx, "ufw", "status").Output(); err == nil && strings.Contains(string(out), "Status: active") {
-			fmt.Fprintln(os.Stderr, "==> [FIREWALL] UFW is active; adding scoped VM egress rule:")
-			fmt.Fprintln(os.Stderr, "    ufw route allow in on fnvh+ comment 'jinn-vm-egress'")
-			fmt.Fprintln(os.Stderr, "    (Jinn's per-VM nftables rules still drop all host, LAN/RFC1918, IPv6, and port 25 traffic.)")
-			if res, err := exec.CommandContext(ctx, "ufw", "route", "allow", "in", "on", "fnvh+", "comment", "jinn-vm-egress").CombinedOutput(); err != nil {
-				fmt.Fprintf(os.Stderr, "    warning: ufw rule failed: %v: %s\n", err, strings.TrimSpace(string(res)))
-			}
-			return
-		}
-	}
-	if _, err := exec.LookPath("firewall-cmd"); err == nil {
-		if err := exec.CommandContext(ctx, "firewall-cmd", "--state").Run(); err == nil {
-			fmt.Fprintln(os.Stderr, "==> [FIREWALL] firewalld is active; adding scoped zone 'jinn-vm' (target=DROP) + policy 'jinn-vm-egress' for fnvh+:")
-			fmt.Fprintln(os.Stderr, "    (Jinn's per-VM nftables rules still drop all host, LAN/RFC1918, IPv6, and port 25 traffic.)")
-			_ = exec.CommandContext(ctx, "firewall-cmd", "--permanent", "--new-zone=jinn-vm").Run()
-			_ = exec.CommandContext(ctx, "firewall-cmd", "--permanent", "--zone=jinn-vm", "--set-target=DROP").Run()
-			_ = exec.CommandContext(ctx, "firewall-cmd", "--permanent", "--zone=jinn-vm", "--add-interface=fnvh+").Run()
-			_ = exec.CommandContext(ctx, "firewall-cmd", "--permanent", "--new-policy=jinn-vm-egress").Run()
-			_ = exec.CommandContext(ctx, "firewall-cmd", "--permanent", "--policy=jinn-vm-egress", "--add-ingress-zone=jinn-vm").Run()
-			_ = exec.CommandContext(ctx, "firewall-cmd", "--permanent", "--policy=jinn-vm-egress", "--add-egress-zone=ANY").Run()
-			_ = exec.CommandContext(ctx, "firewall-cmd", "--permanent", "--policy=jinn-vm-egress", "--set-target=ACCEPT").Run()
-			if res, err := exec.CommandContext(ctx, "firewall-cmd", "--reload").CombinedOutput(); err != nil {
-				fmt.Fprintf(os.Stderr, "    warning: firewall-cmd reload failed: %v: %s\n", err, strings.TrimSpace(string(res)))
-			}
-			return
-		}
-	}
-	if _, err := exec.LookPath("iptables"); err == nil {
-		if out, err := exec.CommandContext(ctx, "iptables", "-S", "FORWARD").Output(); err == nil && strings.Contains(string(out), "-P FORWARD DROP") {
-			fmt.Fprintln(os.Stderr, "==> [WARNING] iptables FORWARD policy is DROP (e.g. Docker) without UFW/firewalld.")
-			fmt.Fprintln(os.Stderr, "    VMs will not have outbound internet until routed traffic for fnvh+ is allowed, e.g.:")
-			fmt.Fprintln(os.Stderr, "    iptables -I DOCKER-USER 1 -i fnvh+ -j ACCEPT && iptables -I DOCKER-USER 2 -o fnvh+ -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT")
-		}
 	}
 }

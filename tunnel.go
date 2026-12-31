@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/ecdh"
 	"errors"
@@ -13,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	jinn "usejinn.com/go"
@@ -185,7 +183,15 @@ func runTunnel(ctx context.Context, target string, ticket jinn.TunnelTicket, pri
 	tctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	mux := newClientTunnelMux(tctx, pipe, errOut)
+	mux := jinn.NewTunnelMux(tctx, jinn.TunnelMuxConfig{
+		Recv: pipe.Recv,
+		Send: pipe.Send,
+		OnOpenErr: func(remotePort uint16, err error) {
+			if errOut != nil && !asJSON {
+				fmt.Fprintf(errOut, "tunnel :%d: %v\n", remotePort, err)
+			}
+		},
+	})
 
 	if asJSON {
 		forwards := make([]tunnelPortSpec, len(bound))
@@ -211,7 +217,7 @@ func runTunnel(ctx context.Context, target string, ticket jinn.TunnelTicket, pri
 				if err != nil {
 					return
 				}
-				go mux.handleLocalConn(conn, bf.spec.RemotePort)
+				go mux.Open(conn, bf.spec.RemotePort)
 			}
 		}(b)
 	}
@@ -222,362 +228,16 @@ func runTunnel(ctx context.Context, target string, ticket jinn.TunnelTicket, pri
 		_ = pipe.Close()
 	}()
 
-	err = mux.readLoop()
+	err = mux.Run()
 	cancel()
 	closeBound()
 	acceptWG.Wait()
-	mux.closeAll()
+	mux.Close()
 	if ctx.Err() != nil {
 		return nil
 	}
-	return err
-}
-
-const maxClientRecvBuf = 2 * jinn.TunnelInitialWindow
-
-type clientTunnelMux struct {
-	ctx    context.Context
-	pipe   *jinn.E2EPipe
-	errOut io.Writer
-	nextID atomic.Uint32
-
-	mu      sync.Mutex
-	streams map[uint32]*clientTunnelStream
-	closed  bool
-	wg      sync.WaitGroup
-}
-
-func newClientTunnelMux(ctx context.Context, pipe *jinn.E2EPipe, errOut io.Writer) *clientTunnelMux {
-	return &clientTunnelMux{
-		ctx:     ctx,
-		pipe:    pipe,
-		errOut:  errOut,
-		streams: map[uint32]*clientTunnelStream{},
+	if err != nil {
+		return errors.New("tunnel disconnected")
 	}
-}
-
-func (m *clientTunnelMux) send(kind byte, payload []byte) error {
-	return m.pipe.Send(kind, payload)
-}
-
-func (m *clientTunnelMux) handleLocalConn(conn net.Conn, remotePort uint16) {
-	id := m.nextID.Add(1)
-	sctx, scancel := context.WithCancel(m.ctx)
-	s := &clientTunnelStream{
-		id:         id,
-		mux:        m,
-		conn:       conn,
-		ctx:        sctx,
-		cancel:     scancel,
-		openCh:     make(chan error, 1),
-		sendWindow: jinn.TunnelInitialWindow,
-		winNotify:  make(chan struct{}, 1),
-		recvNotify: make(chan struct{}, 1),
-	}
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		scancel()
-		_ = conn.Close()
-		return
-	}
-	m.streams[id] = s
-	m.wg.Add(1)
-	m.mu.Unlock()
-	defer m.wg.Done()
-
-	if err := m.send(jinn.TunnelOpen, jinn.EncodeTunnelOpenPayload(id, remotePort)); err != nil {
-		m.removeStream(id, s)
-		return
-	}
-
-	select {
-	case err := <-s.openCh:
-		if err != nil {
-			if m.errOut != nil && !asJSON {
-				fmt.Fprintf(m.errOut, "tunnel :%d: %v\n", remotePort, err)
-			}
-			m.removeStream(id, s)
-			return
-		}
-	case <-sctx.Done():
-		m.removeStream(id, s)
-		return
-	}
-
-	var ioWG sync.WaitGroup
-	ioWG.Add(2)
-	go func() {
-		defer ioWG.Done()
-		s.pumpToLocal()
-	}()
-	go func() {
-		defer ioWG.Done()
-		s.pumpFromLocal()
-	}()
-	ioWG.Wait()
-	m.removeStream(id, s)
-}
-
-func (m *clientTunnelMux) readLoop() error {
-	for {
-		kind, body, err := m.pipe.Recv()
-		if err != nil {
-			if m.ctx.Err() != nil {
-				return nil
-			}
-			return errors.New("tunnel disconnected")
-		}
-		id, payload, err := jinn.DecodeTunnelPayload(body)
-		if err != nil || id == 0 {
-			continue
-		}
-		s := m.getStream(id)
-		if s == nil {
-			continue
-		}
-		switch kind {
-		case jinn.TunnelOpenOK:
-			s.signalOpen(nil)
-		case jinn.TunnelOpenErr:
-			msg := strings.TrimSpace(string(payload))
-			if msg == "" {
-				msg = "connection refused"
-			}
-			s.signalOpen(errors.New(msg))
-		case jinn.TunnelData:
-			if len(payload) == 0 {
-				continue
-			}
-			if !s.pushRecv(payload) {
-				m.abortStream(id, s, true)
-			}
-		case jinn.TunnelCloseWrite:
-			s.markRemoteEOF()
-		case jinn.TunnelClose:
-			m.abortStream(id, s, false)
-		case jinn.TunnelWindow:
-			if delta, err := jinn.DecodeTunnelWindow(payload); err == nil {
-				s.addSendWindow(delta)
-			}
-		}
-	}
-}
-
-func (m *clientTunnelMux) getStream(id uint32) *clientTunnelStream {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.streams[id]
-}
-
-func (m *clientTunnelMux) removeStream(id uint32, s *clientTunnelStream) {
-	m.mu.Lock()
-	if m.streams[id] == s {
-		delete(m.streams, id)
-	}
-	m.mu.Unlock()
-	s.closeLocal()
-}
-
-func (m *clientTunnelMux) abortStream(id uint32, s *clientTunnelStream, notifyPeer bool) {
-	was := s.closeLocal()
-	m.mu.Lock()
-	if m.streams[id] == s {
-		delete(m.streams, id)
-	}
-	m.mu.Unlock()
-	if notifyPeer && !was {
-		_ = m.send(jinn.TunnelClose, jinn.EncodeTunnelPayload(id, nil))
-	}
-}
-
-func (m *clientTunnelMux) closeAll() {
-	m.mu.Lock()
-	m.closed = true
-	list := make([]*clientTunnelStream, 0, len(m.streams))
-	for id, s := range m.streams {
-		list = append(list, s)
-		delete(m.streams, id)
-	}
-	m.mu.Unlock()
-	for _, s := range list {
-		s.closeLocal()
-	}
-	m.wg.Wait()
-}
-
-type clientTunnelStream struct {
-	id     uint32
-	mux    *clientTunnelMux
-	conn   net.Conn
-	ctx    context.Context
-	cancel context.CancelFunc
-	openCh chan error
-
-	openOnce   sync.Once
-	mu         sync.Mutex
-	closed     bool
-	sendWindow int64
-	recvBuf    bytes.Buffer
-	remoteEOF  bool
-	winNotify  chan struct{}
-	recvNotify chan struct{}
-}
-
-func (s *clientTunnelStream) signalOpen(err error) {
-	s.openOnce.Do(func() { s.openCh <- err })
-}
-
-func (s *clientTunnelStream) closeLocal() bool {
-	s.mu.Lock()
-	was := s.closed
-	s.closed = true
-	s.mu.Unlock()
-	s.signalOpen(errors.New("tunnel closed"))
-	s.cancel()
-	select {
-	case s.winNotify <- struct{}{}:
-	default:
-	}
-	select {
-	case s.recvNotify <- struct{}{}:
-	default:
-	}
-	_ = s.conn.Close()
-	return was
-}
-
-func (s *clientTunnelStream) pushRecv(data []byte) bool {
-	s.mu.Lock()
-	if s.closed || s.remoteEOF {
-		s.mu.Unlock()
-		return true
-	}
-	if s.recvBuf.Len()+len(data) > maxClientRecvBuf {
-		s.mu.Unlock()
-		return false
-	}
-	_, _ = s.recvBuf.Write(data)
-	s.mu.Unlock()
-	select {
-	case s.recvNotify <- struct{}{}:
-	default:
-	}
-	return true
-}
-
-func (s *clientTunnelStream) markRemoteEOF() {
-	s.mu.Lock()
-	s.remoteEOF = true
-	s.mu.Unlock()
-	select {
-	case s.recvNotify <- struct{}{}:
-	default:
-	}
-}
-
-func (s *clientTunnelStream) addSendWindow(delta uint32) {
-	s.mu.Lock()
-	s.sendWindow += int64(delta)
-	s.mu.Unlock()
-	select {
-	case s.winNotify <- struct{}{}:
-	default:
-	}
-}
-
-func (s *clientTunnelStream) pumpToLocal() {
-	var pendingCredit uint32
-	chunk := make([]byte, jinn.TunnelMaxChunk)
-	for {
-		s.mu.Lock()
-		if s.closed {
-			s.mu.Unlock()
-			return
-		}
-		if s.recvBuf.Len() == 0 {
-			if s.remoteEOF {
-				s.mu.Unlock()
-				if cw, ok := s.conn.(interface{ CloseWrite() error }); ok {
-					_ = cw.CloseWrite()
-				}
-				return
-			}
-			s.mu.Unlock()
-			select {
-			case <-s.recvNotify:
-				continue
-			case <-s.ctx.Done():
-				return
-			}
-		}
-		n, _ := s.recvBuf.Read(chunk)
-		s.mu.Unlock()
-		if _, err := s.conn.Write(chunk[:n]); err != nil {
-			s.mux.abortStream(s.id, s, true)
-			return
-		}
-		pendingCredit += uint32(n)
-		if pendingCredit >= jinn.TunnelWindowStep {
-			if err := s.mux.send(jinn.TunnelWindow, jinn.EncodeTunnelWindowPayload(s.id, pendingCredit)); err != nil {
-				s.mux.abortStream(s.id, s, false)
-				return
-			}
-			pendingCredit = 0
-		}
-	}
-}
-
-func (s *clientTunnelStream) pumpFromLocal() {
-	buf := make([]byte, jinn.TunnelMaxChunk)
-	for {
-		n, err := s.conn.Read(buf)
-		if n > 0 {
-			data := buf[:n]
-			for len(data) > 0 {
-				allowed, ok := s.takeSendWindow(len(data))
-				if !ok {
-					return
-				}
-				if werr := s.mux.send(jinn.TunnelData, jinn.EncodeTunnelPayload(s.id, data[:allowed])); werr != nil {
-					s.mux.abortStream(s.id, s, false)
-					return
-				}
-				data = data[allowed:]
-			}
-		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				_ = s.mux.send(jinn.TunnelCloseWrite, jinn.EncodeTunnelPayload(s.id, nil))
-			} else {
-				s.mux.abortStream(s.id, s, true)
-			}
-			return
-		}
-	}
-}
-
-func (s *clientTunnelStream) takeSendWindow(want int) (int, bool) {
-	for {
-		s.mu.Lock()
-		if s.closed {
-			s.mu.Unlock()
-			return 0, false
-		}
-		if s.sendWindow > 0 {
-			n := want
-			if int64(n) > s.sendWindow {
-				n = int(s.sendWindow)
-			}
-			s.sendWindow -= int64(n)
-			s.mu.Unlock()
-			return n, true
-		}
-		s.mu.Unlock()
-		select {
-		case <-s.winNotify:
-		case <-s.ctx.Done():
-			return 0, false
-		}
-	}
+	return nil
 }
