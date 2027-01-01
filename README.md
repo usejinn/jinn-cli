@@ -64,16 +64,16 @@ Without an `agent` block, `jinn run` boots a clean VM and waits for commands:
 
 | Command | Does |
 |---|---|
-| `jinn pools`, `jinn pool create\|show\|update\|rm` | Manage BYO host pools (`zero_knowledge` or `managed` storage, spillover) |
+| `jinn pools`, `jinn pool create\|show\|update\|rm` | Manage BYO host pools and cloud spillover |
 | `jinn hosts [--pool NAME]`, `jinn host create\|join\|drain\|undrain\|rm` | Register, install, drain, or revoke BYO Linux hosts |
-| `jinn machines`, `jinn machine create\|show\|start\|stop\|heartbeat\|update\|snapshot\|rm` | Manage persistent SSH machines, activity leases, env, secrets, and setup |
+| `jinn machines`, `jinn machine create\|show\|start\|stop\|heartbeat\|update\|snapshot\|rm` | Manage persistent SSH machines (`--storage`, leases, env, secrets, setup) |
 | `jinn ssh TARGET [--user USER] [-- SSH_ARGS…]` | Connect via E2E ProxyJump SSH (waking a stopped machine automatically) |
 | `jinn ssh-keys`, `jinn ssh-key init\|add\|rm` | Manage account SSH keys and `~/.ssh/config` |
 | `jinn tunnel [--bind HOST] [--user USER] TARGET PORT [LOCAL:REMOTE…]` | Forward VM loopback TCP ports locally over an E2E encrypted pipe |
 | `jinn files [ls\|cat\|get\|put] TARGET`, `jinn cp LOCAL TARGET:PATH \| TARGET:PATH LOCAL` | Browse, read, upload, and download files over an E2E encrypted pipe |
 | `jinn shell [--user USER] TARGET` | Open an E2E encrypted interactive terminal |
 | `jinn publish FILE`, `jinn function show\|rm FUNCTION` | Publish, inspect, or delete a function |
-| `jinn run FUNCTION [--pool POOL] [--prompt TEXT] [--in DIR] [--out DIR] [--image IMG] [--env K=V] [--secret K[=V]]` | Start a run, follow logs, and download output |
+| `jinn run FUNCTION [--pool POOL] [--storage managed\|zero-knowledge] [--prompt TEXT] [--in DIR] [--out DIR] [--image IMG] [--env K=V] [--secret K[=V]]` | Start a run, follow logs, and download output |
 | `jinn exec TARGET -- COMMAND`, `jinn commands TARGET`, `jinn command show\|cancel TARGET CMD` | Run, list, inspect, or cancel commands on a run or running machine |
 | `jinn finish RUN [--failed REASON]`, `jinn runs`, `jinn show TARGET`, `jinn logs TARGET --follow` | Finish runs, list history, and stream logs |
 | `jinn images`, `jinn image show\|rm IMG\|BASE`, `jinn tools`, `jinn webhook-key` | Manage disk images, inspect agent tool schemas, read webhook public key |
