@@ -22,7 +22,7 @@ Your first host is free ($5/host/month past that, 25 GB/host-month encrypted rel
 
 ```sh
 jinn login                                   # approve this machine in the console
-jinn pool create home --storage zero-knowledge
+jinn pool create home
 jinn host create --pool home --name my-box   # prints one-line install-host.sh command
 # or enroll the current Linux x86_64 box directly:
 sudo -E jinn host join --pool home --name my-box

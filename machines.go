@@ -353,6 +353,7 @@ func machineCreate(ctx context.Context, args []string) error {
 	}
 	fs := flag.NewFlagSet("machine create", flag.ContinueOnError)
 	pool := fs.String("pool", "", "BYO host pool name (empty = Jinn-managed compute)")
+	storage := fs.String("storage", "", "disk storage mode: managed or zero-knowledge")
 	size := fs.String("size", "", "machine size: s, m, l or xl (default m)")
 	img := fs.String("image", "", "starting image: img_… or base name")
 	idle := fs.Int("idle", 0, "idle stop timeout in minutes (default 10)")
@@ -378,9 +379,11 @@ func machineCreate(ctx context.Context, args []string) error {
 		return err
 	}
 	allEnv := append(append([]jinn.EnvVar(nil), env...), secrets...)
+	st := strings.ReplaceAll(strings.TrimSpace(*storage), "-", "_")
 	m, err := c.CreateMachine(ctx, jinn.MachineRequest{
 		Name:              name,
 		Pool:              *pool,
+		Storage:           st,
 		Size:              *size,
 		Image:             *img,
 		IdleMinutes:       *idle,

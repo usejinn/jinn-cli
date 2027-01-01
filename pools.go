@@ -41,8 +41,8 @@ func poolsCmd(ctx context.Context) error {
 		if fb == "" {
 			fb = "strict"
 		}
-		fmt.Printf("%-20s %-6s %-14s %-8s hosts=%d/%d free=%d/%dMiB\n",
-			p.Name, p.Arch, p.Storage, fb, p.OnlineHosts, p.TotalHosts, p.FreeMemoryMiB, p.MemoryMiB)
+		fmt.Printf("%-20s %-6s %-8s hosts=%d/%d free=%d/%dMiB\n",
+			p.Name, p.Arch, fb, p.OnlineHosts, p.TotalHosts, p.FreeMemoryMiB, p.MemoryMiB)
 	}
 	return nil
 }
@@ -85,8 +85,7 @@ func poolCreate(ctx context.Context, args []string) error {
 		args = args[1:]
 	}
 	fs := flag.NewFlagSet("pool create", flag.ContinueOnError)
-	storage := fs.String("storage", "managed", "pool storage mode: managed or zero-knowledge")
-	fallback := fs.String("fallback", "", "spillover when hosts are offline/full: managed (only for managed storage)")
+	fallback := fs.String("fallback", "", "spillover when hosts are offline/full: managed (applies to managed-storage runs)")
 	arch := fs.String("arch", "amd64", "host architecture (amd64)")
 	if err := fs.Parse(args); err != nil {
 		return usageError(err.Error())
@@ -94,9 +93,8 @@ func poolCreate(ctx context.Context, args []string) error {
 	if name == "" && fs.NArg() == 1 {
 		name = fs.Arg(0)
 	} else if name == "" || fs.NArg() > 0 {
-		return usageError("usage: jinn pool create NAME [--storage managed|zero-knowledge] [--fallback managed] [--arch amd64]")
+		return usageError("usage: jinn pool create NAME [--fallback managed] [--arch amd64]")
 	}
-	st := strings.ReplaceAll(strings.TrimSpace(*storage), "-", "_")
 	c, err := client()
 	if err != nil {
 		return err
@@ -104,7 +102,6 @@ func poolCreate(ctx context.Context, args []string) error {
 	p, err := c.CreatePool(ctx, jinn.PoolRequest{
 		Name:     name,
 		Arch:     *arch,
-		Storage:  st,
 		Fallback: *fallback,
 	})
 	if err != nil {
@@ -114,7 +111,7 @@ func poolCreate(ctx context.Context, args []string) error {
 		emit(p)
 		return nil
 	}
-	fmt.Printf("%s pool %s (arch=%s storage=%s fallback=%s)\n", paint(green, "✓"), paint(cyan, p.Name), p.Arch, p.Storage, fallbackLabel(p.Fallback))
+	fmt.Printf("%s pool %s (arch=%s fallback=%s)\n", paint(green, "✓"), paint(cyan, p.Name), p.Arch, fallbackLabel(p.Fallback))
 	return nil
 }
 
@@ -136,7 +133,6 @@ func poolShow(ctx context.Context, args []string) error {
 	}
 	fmt.Printf("name:     %s\n", p.Name)
 	fmt.Printf("arch:     %s\n", p.Arch)
-	fmt.Printf("storage:  %s\n", p.Storage)
 	fmt.Printf("fallback: %s\n", fallbackLabel(p.Fallback))
 	fmt.Printf("hosts:    %d/%d online (%d/%d MiB free, %d vCPUs)\n", p.OnlineHosts, p.TotalHosts, p.FreeMemoryMiB, p.MemoryMiB, p.VCPUs)
 	for _, h := range p.Hosts {
